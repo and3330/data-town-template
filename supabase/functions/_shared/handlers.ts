@@ -22,6 +22,8 @@ export function socialSendHandler(deps: SendDeps) {
       const user = deps.userOverride ?? await verifyUser(bearer(req), { supabaseUrl: deps.supabaseUrl, anonKey: deps.anonKey, fetchFn: deps.fetchFn });
       const [m] = await deps.sql`select role from public.dashboard_allowlist where user_id = ${user.id}`;
       if (m?.role !== "owner") throw new HttpError(403, "只有老闆（owner）能核准、退回、撤回、改期");
+      // 對外發送等於動到社群帳號，跟管理後台一樣要完成兩步驟驗證
+      if (user.aal !== "aal2") throw new HttpError(403, "請先完成兩步驟驗證（驗證器 App 的 6 位數）再核准");
       const body = await req.json().catch(() => null);
       if (!isObj(body) || typeof body.action !== "string") throw new HttpError(400, "缺少 action");
       const id = Number(body.id);
@@ -36,13 +38,15 @@ export function socialSendHandler(deps: SendDeps) {
         case "reject_reply":    return json(200, { ok: true, reply: await s.rejectReply(needId()) });
         case "refresh_accounts": {
           const accounts = await deps.zernio.listAccounts();
+          let skipped = 0;
           for (const a of accounts) {
             if (!a.platform) continue;
+            if (!["facebook", "instagram", "threads", "x", "linkedin", "tiktok", "youtube"].includes(a.platform)) { skipped++; continue; }
             await deps.sql`insert into public.social_accounts (platform, account_name, zernio_account_id)
                            values (${a.platform}, ${a.name || a.id}, ${a.id})
                            on conflict (zernio_account_id) do update set account_name = excluded.account_name, platform = excluded.platform`;
           }
-          return json(200, { ok: true, accounts: accounts.length });
+          return json(200, { ok: true, accounts: accounts.length - skipped, skipped });
         }
         default: throw new HttpError(400, "不認得的 action");
       }

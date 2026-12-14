@@ -88,6 +88,18 @@ export async function runArchive(sql: Sql, deps: ArchiveDeps, opts: { slugs?: st
                       join knowledge.entries e on e.id = a.entry_id join knowledge.departments d on d.code = e.department
                      where a.needs_drive and e.sensitivity = 'normal' and a.attempts < 5
                      order by a.updated_at limit ${limit}`;
+      // 先清掉限閱或已刪除卡片在雲端硬碟上的舊備份
+      const trash = await sql`select drive_file_id from knowledge.drive_trash where attempts < 5 order by created_at limit ${limit}`;
+      for (const t of trash) {
+        try {
+          await drive.trash(t.drive_file_id);
+          await sql`delete from knowledge.drive_trash where drive_file_id = ${t.drive_file_id}`;
+        } catch (err) {
+          await sql`update knowledge.drive_trash set attempts = attempts + 1, last_error = ${safeMessage(err)} where drive_file_id = ${t.drive_file_id}`;
+          result.drive_error = safeMessage(err);
+        }
+      }
+
       for (const e of rows) {
         try {
           let folderId = folders[e.department];

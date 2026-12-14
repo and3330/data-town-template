@@ -1,6 +1,6 @@
 // 中央知識庫大樓（kb-admin）的請求處理。
 //   request：AI 申請通行碼，不用登入（只收名稱、用途、通行碼的 sha256 指紋）。
-//   其他動作：要登入、完成兩步驟驗證（aal2），而且在 knowledge.panel_admins 名單裡。
+//   其他動作：要登入、完成兩步驟驗證（aal2）、在 knowledge.panel_admins 名單裡，而且是小鎮名單裡的老闆（owner）。
 // 這裡從頭到尾都不會收到或回傳通行碼原文；外部 MCP 的金鑰只寫進 Vault，不會回傳。
 import { verifyUser, type AuthedUser } from "./auth.ts";
 import { createMcpClient } from "./mcpclient.ts";
@@ -38,6 +38,9 @@ export function kbAdminHandler(deps: KbAdminDeps) {
     if (user.aal !== "aal2") throw new HttpError(403, "請先完成兩步驟驗證（驗證器 App 的 6 位數）再進來");
     const [a] = await sql`select user_id from knowledge.panel_admins where user_id = ${user.id}`;
     if (!a) throw new HttpError(403, "你不在中央知識庫的管理員名單裡");
+    // 發通行碼、開外部整合等於能間接發文，所以只有老闆能做（跟核准發文同一條規則）
+    const [m] = await sql`select role from public.dashboard_allowlist where user_id = ${user.id}`;
+    if (m?.role !== "owner") throw new HttpError(403, "只有老闆（小鎮名單裡的 owner）能管理中央知識庫");
     return user;
   }
 
@@ -87,7 +90,7 @@ export function kbAdminHandler(deps: KbAdminDeps) {
                   from knowledge.agent_requests order by (status = 'pending') desc, created_at desc limit 50`,
             sql`select id, agent_name, role, scopes, denied_tools, connectors, enabled, note, last_used_at, created_at, left(token_sha256, 8) as fingerprint
                   from knowledge.agent_tokens order by enabled desc, agent_name`,
-            sql`select slug, name, url, auth_type, header_name, header_prefix, enabled, (secret_id is not null) as has_key,
+            sql`select slug, name, url, auth_type, header_name, header_prefix, enabled, allow_write_tools, (secret_id is not null) as has_key,
                        jsonb_array_length(tools) as tool_count, tools, tools_checked_at, last_error
                   from knowledge.gateway_connectors order by slug`,
             sql`select at, agent_name, client, slug, tool, ok from knowledge.gateway_calls order by at desc limit 50`,
@@ -152,14 +155,16 @@ export function kbAdminHandler(deps: KbAdminDeps) {
           const authType = body.auth_type === "key" ? "key" : "public";
           const headerName = String(body.header_name ?? "Authorization");
           const headerPrefix = body.header_prefix === undefined ? "Bearer " : String(body.header_prefix);
-          await sql`insert into knowledge.gateway_connectors (slug, name, url, auth_type, header_name, header_prefix, enabled)
-                    values (${slug}, ${String(body.name ?? slug)}, ${url}, ${authType}, ${headerName}, ${headerPrefix}, ${body.enabled !== false})
+          const allowWrite = body.allow_write_tools === true; // 會改東西的工具（發文、寄信、刪除…）預設關閉
+          await sql`insert into knowledge.gateway_connectors (slug, name, url, auth_type, header_name, header_prefix, enabled, allow_write_tools)
+                    values (${slug}, ${String(body.name ?? slug)}, ${url}, ${authType}, ${headerName}, ${headerPrefix}, ${body.enabled !== false}, ${allowWrite})
                     on conflict (slug) do update set name = excluded.name, url = excluded.url, auth_type = excluded.auth_type,
-                      header_name = excluded.header_name, header_prefix = excluded.header_prefix, enabled = excluded.enabled, updated_at = now()`;
+                      header_name = excluded.header_name, header_prefix = excluded.header_prefix, enabled = excluded.enabled,
+                      allow_write_tools = excluded.allow_write_tools, updated_at = now()`;
           if (typeof body.key === "string" && body.key.trim()) {
             await sql`select knowledge.connector_set_key(${slug}, ${body.key.trim()})`;
           }
-          await audit(actor, "connector.save", slug, { url, auth_type: authType, key_changed: typeof body.key === "string" && !!body.key.trim() });
+          await audit(actor, "connector.save", slug, { url, auth_type: authType, allow_write_tools: allowWrite, key_changed: typeof body.key === "string" && !!body.key.trim() });
           return json(200, await testConnector(slug));
         }
 

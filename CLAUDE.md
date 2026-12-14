@@ -22,6 +22,8 @@
 6. **需要學員動手的地方就停下來。** 用下面「換你做」的格式，說清楚要去哪個網站、按什麼、做完回來說一聲。不要替學員註冊帳號、同意條款、付款、輸入密碼或驗證碼。
 7. **裝東西、改學員電腦的設定之前先問。** 例如 `npm install`、`uv tool install graphifyy`、寫入 `~/.claude/CLAUDE.md`、`claude mcp add`，都先說要做什麼、等學員說好。
 8. **不要碰別人的東西。** 只操作學員自己這個 Supabase 專案、自己的 GitHub、自己的 Vercel。
+9. **通行碼只從環境變數讀。** Claude Code、Grok Bot 的設定檔只能寫變數名稱（例如 `${KNOWLEDGE_MCP_TOKEN}`），不能寫通行碼本身。
+10. **一個 AI、一台電腦，一組通行碼。** 不共用、不沿用別人的；權限給最小（一般 AI 只給 read＋write）；不用了就停用（保留紀錄，不要刪）。登記前跟學員核對指紋前 8 碼。
 
 「換你做」的格式：
 
@@ -61,7 +63,7 @@
    請學員自己把這三個值填進 `.env.local` 的 `SUPABASE_PROJECT_REF`、`SUPABASE_URL`、`SUPABASE_ANON_KEY`（這些是公開值，但還是讓學員自己填，養成習慣）。
 2. 【換你做】在終端機跑 `npx supabase login`（會開瀏覽器授權）。
 3. 【換你做】跑 `npx supabase link --project-ref <Project ID>`，它會問資料庫密碼，學員自己輸入。
-4. 你跑 `npx supabase db push`，把 `supabase/migrations/` 的 7 個檔依序建進去：
+4. 你跑 `npx supabase db push`，把 `supabase/migrations/` 的 8 個檔依序建進去：
    - 0001 extensions（pgvector、pgcrypto、pg_trgm）
    - 0002 知識庫核心：部門、卡片、任務紀錄、通行碼
    - 0003 向量、Google 雲端硬碟存檔狀態、Bunny 檔案紀錄
@@ -69,6 +71,7 @@
    - 0005 管理後台：AI 申請通行碼、外部整合（金鑰存 Vault）、稽核
    - 0006 排程（pg_cron、pg_net；每小時同步社群、每 10 分鐘補存檔）
    - 0007 知識圖譜（關聯表、固定關聯種類）和回報（寫入紀錄、回報牆）
+   - 0008 安全修正（外部整合會改東西的工具預設關閉、限閱或刪除的卡把雲端硬碟舊備份丟垃圾桶、通行碼申請分名稱限流、卡片狀態多 unverified）
 5. 驗證：請學員到 Supabase › Table Editor 看到 `knowledge` 和 `public` 底下有表；或你用 Supabase MCP（如果學員有接）跑 `select knowledge.town_stats();`。
 6. 【換你做】Supabase › Authentication › Sign In / Providers：Email 打開、**關掉「Allow new users to sign up」**（只有被加進名單的人能登入）。Authentication › Multi-Factor：打開 TOTP。
 
@@ -107,21 +110,31 @@
 2. 開排程：在 Supabase SQL Editor（或 Supabase MCP）跑
    `select knowledge.setup_schedules('https://<Project ID>.supabase.co');`
    排程用的密碼由資料庫自己產生、存在 Vault，不會出現在畫面上。
-3. 產生 Claude Code 的通行碼：`npm run make-token -- claude-code`。畫面只會顯示指紋（64 個字）。
-4. 登記第一把通行碼（這把是學員本人的，給完整權限）。把指紋放進這段 SQL，請學員貼到 SQL Editor 執行（或用 Supabase MCP）：
+3. 產生 Claude Code 的通行碼：`npm run make-token -- claude-code`。畫面只會顯示指紋（64 個字）。名稱建議用 `<AI>-<電腦>`，例如 `cc-macbook`、`cc-office-pc`；換電腦就產生一組新的，不要搬舊的。
+4. 登記第一把通行碼（這把是學員本人的，給完整權限）。先請學員核對畫面上指紋的前 8 碼，再把指紋放進這段 SQL，請學員貼到 SQL Editor 執行（或用 Supabase MCP）：
    ```sql
    insert into knowledge.agent_tokens (agent_name, token_sha256, role, scopes, note)
    values ('claude-code', '<指紋>', 'owner', '{read,write,admin}', '學員本人的 Claude Code');
    ```
 5. 在 `.env.local` 填 `KNOWLEDGE_MCP_URL=https://<Project ID>.supabase.co/functions/v1/knowledge-mcp`。
-6. 問學員可不可以把中央知識庫加進 Claude Code，說好再跑（通行碼從檔案讀，不會顯示）：
-   - macOS／Linux：
+6. 【換你做】把通行碼放進電腦的環境變數 `KNOWLEDGE_MCP_TOKEN`（只有這台電腦有，設定檔只寫變數名稱）。請學員自己在這個資料夾的終端機跑（你不要讀 `.secrets/`）：
+   - Windows PowerShell：
      ```
-     claude mcp add --transport http --scope user knowledge-mcp https://<Project ID>.supabase.co/functions/v1/knowledge-mcp --header "Authorization: Bearer $(cat .secrets/claude-code.token)"
+     [Environment]::SetEnvironmentVariable("KNOWLEDGE_MCP_TOKEN", (Get-Content .secrets\claude-code.token -Raw).Trim(), "User")
      ```
-   - Windows PowerShell：把 `$(cat .secrets/claude-code.token)` 換成 `$(Get-Content .secrets/claude-code.token)`。
+   - macOS（存在鑰匙圈，再讀進環境變數）：
+     ```
+     security add-generic-password -U -a "$USER" -s KNOWLEDGE_MCP_TOKEN -w "$(cat .secrets/claude-code.token)"
+     echo 'export KNOWLEDGE_MCP_TOKEN="$(security find-generic-password -a "$USER" -s KNOWLEDGE_MCP_TOKEN -w)"' >> ~/.zshrc
+     ```
+   設好之後**關掉終端機和 Claude Code 再重開**，環境變數才會生效。
+7. 問學員可不可以把中央知識庫加進 Claude Code，說好再跑。**一定要用單引號**，讓設定檔裡只留下 `${KNOWLEDGE_MCP_TOKEN}` 這個名稱，Claude Code 連線時才去讀環境變數（Windows、macOS 都是同一行）：
+   ```
+   claude mcp add --transport http --scope user knowledge-mcp https://<Project ID>.supabase.co/functions/v1/knowledge-mcp --header 'Authorization: Bearer ${KNOWLEDGE_MCP_TOKEN}' --header 'X-KB-Client: cc'
+   ```
+   `X-KB-Client: cc` 讓寫入紀錄分得出是 Claude Code 寫的（Grok Bot 用 `grok`）。這不是秘密。
    加好之後請學員重開 Claude Code，再回到這個資料夾說「繼續」。
-7. 試跑（重開後）：
+8. 試跑（重開後）：
    - `town_stats`：要看到 4 個部門（總務、行銷、課程、客服）。
    - `register_resource` 建一張 `log:setup-part4`（部門 general），內容寫「中央知識庫啟動」。回覆裡要看到「向量：已算 N 段」和「雲端硬碟：已備份到「中央知識庫」資料夾」。
    - 【換你做】請學員打開自己的 Google 雲端硬碟，確認有「中央知識庫/總務（general）/log__setup-part4.md」。
@@ -141,6 +154,11 @@
    - 產出（文件、SOP、決定、檔案）用 `register_resource` 寫成卡片，帶上 `relations` 接到相關的卡（至少一條）。檔案先 `upload_file` 放 Bunny。
    - 用 `log_task` 記一筆：誰交辦（assigned_by）、結果、狀態（done／partial／blocked／failed）、沒做完的（not_done）、相關卡片。
    - **在對話裡跟交辦的人回報**。只寫回知識庫不算回報完成。
+4. **只寫確認過的事**：推測或還沒查證的，卡片 `status` 設 `unverified`；過時的設 `outdated`，不要刪卡。
+5. **更新專案進度**：跟某個專案有關，就更新那張 `project:` 卡的內容，寫清楚「最近做了什麼（日期＋一句話）」、「還剩什麼」、「現在狀態（進行中／維護／暫停／放棄）」；老闆說的決定另外記下來。
+6. **知識庫連不上要講**：連不上、權限不夠、查不到，都直接跟交辦的人說，不要當作查過。
+7. **機密只寫位置**：帳號、合約、人事、個資這類卡片標 `restricted`，內容只寫「放在哪裡」，不寫值。金鑰、密碼、通行碼永遠不寫進知識庫。
+8. **大量檔案只建一張卡**：一整批範本、素材、套件，建一張資料夾卡說明是什麼、在哪，不要一個檔案一張，以免把搜尋結果洗掉。
 
 每一次寫入都會留在 `knowledge.agent_writes`；老闆在小鎮「布告欄｜回報牆」和管理後台「寫入紀錄」都看得到是誰、什麼時候、寫了哪張卡。
 
@@ -155,13 +173,15 @@
 ### 接上 Grok Bot
 
 1. 通行碼二選一：
-   - 在自己電腦跑 `npm run make-token -- grok-bot --copy`（複製到剪貼簿，直接貼到 Grok 的連線設定），再把指紋登記：管理後台「通行碼 › 發新通行碼」，權限勾 read＋write。
+   - 在 Grok Bot 跑的那台電腦或伺服器上跑 `npm run make-token -- grok-bot-<電腦> --copy`（複製到剪貼簿，直接貼到 Grok 的環境變數 `KB_TOKEN`），再把指紋登記：管理後台「通行碼 › 發新通行碼」，權限勾 read＋write。
    - 或讓 Grok 那邊的人用管理後台的「幫 AI 申請通行碼」，老闆在「申請審核」核准。
    管理後台要第 7 部分做完才能用；在那之前用第 4 部分的 SQL 方式登記（`role` 用 `agent`，`scopes` 用 `{read,write}`）。
 2. 照 `templates/GROK_KNOWLEDGE_GUIDE.md` 設定 Grok 的 MCP 連線和指示。Grok 那份指示和 Claude 的規矩是同一套。
 3. 測試：請學員叫 Grok 查一張卡、寫一張 `note:grok-hello`、記一筆 `log_task`，然後你用 `search_resources` 確認看得到（關聯留到第 6 部分建好實體卡再接）。
 
-**權限原則**：一般 AI 只給 read＋write。write 可以寫卡片、存草稿、提待辦，**不能核准、不能發送**。admin 只給學員本人的 Claude Code。
+**權限原則**：一般 AI 只給 read＋write。write 可以寫卡片、存草稿、提待辦，**不能核准、不能發送**。admin 只給學員本人的 Claude Code。限閱卡只有 admin 能讀、能改。
+
+**新工具要開新對話**：在管理後台改了權限、勾了外部整合之後，AI 要開一個新對話（或重開）才看得到新的工具。
 
 ## 第 6 部分：知識圖譜
 
@@ -196,7 +216,7 @@ graphify 會把一個資料夾畫成互動式知識圖譜（`graph.html`），�
 2. Vercel 的 Environment Variables：
    - `VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`：跟 `.env.local` 一樣（公開值）
    - `KNOWLEDGE_MCP_URL`：知識庫網址
-   - `TOWN_VIEWER_TOKEN`：跑 `npm run make-token -- town-viewer`，指紋用第 4 部分的 SQL 登記成 `role 'viewer'`、`scopes '{read}'`，再請學員自己跑 `npx vercel env add TOWN_VIEWER_TOKEN production < .secrets/town-viewer.token`（或 `--copy` 後貼到 Vercel）。這把只能看數字。
+   - `TOWN_VIEWER_TOKEN`：跑 `npm run make-token -- town-viewer`，指紋用第 4 部分的 SQL 登記成 `role 'viewer'`、`scopes '{read}'`，再請學員自己跑 `npx vercel env add TOWN_VIEWER_TOKEN production < .secrets/town-viewer.token`（或 `--copy` 後貼到 Vercel）。`viewer` 不管 scopes 怎麼設都只能用 `town_stats`（只回數字），就算外洩也讀不到卡片內容。
 3. 【換你做】Supabase › Authentication › Users › Invite user，邀請自己（老闆）和要看小鎮的同事。URL Configuration 的 Site URL 填 Vercel 網址。
 4. 登記誰能進小鎮（請學員到 Authentication › Users 複製 user id）：
    ```sql
@@ -206,16 +226,28 @@ graphify 會把一個資料夾畫成互動式知識圖譜（`graph.html`），�
    insert into knowledge.panel_admins (user_id, note) values ('<老闆的 user id>', '老闆');
    ```
    `owner` 看得到全部、能核准；`staff` 只能看部門數字、發文月曆、社群數據，能新增草稿但不能核准。
-5. 【換你做】打開小鎮網址登入，到「中央知識庫大樓」（管理後台）第一次登入會要求設定兩步驟驗證，用手機 App 掃 QR code。
+   `panel_admins`（中央知識庫大樓）**只放老闆一個人**：大樓能發通行碼、開外部整合，等於能間接發文。程式也會擋：不是小鎮名單裡的 `owner` 就進不去。
+5. 【換你做】打開小鎮網址登入，到「中央知識庫大樓」（管理後台）第一次登入會要求設定兩步驟驗證，用手機 App 掃 QR code。核准發文、回覆也要先完成兩步驟驗證。
 6. 確認：小鎮看得到 4 棟部門樓（高度跟卡片數有關），老闆能打開市政廳、回報牆；管理後台看得到第 4、5 部分登記的通行碼和寫入紀錄。
+
+### 外部整合（把別的 MCP 接進中央知識庫）
+
+管理後台「外部整合」可以把別的 MCP 服務接進來，AI 只要連中央知識庫就能用，工具名稱是 `<代號>__<工具>`。規矩：
+
+- **預設看不到**：每組通行碼要老闆在「通行碼」那裡填上整合代號才看得到；改完 AI 要開新對話。
+- **只開查詢類工具**：發文、寄信、刪除、付款這類會改東西的工具預設關閉。要打開得在那個整合勾「允許會改東西的工具」，而且通行碼要有 write。分不出是查還是改的工具，一律當成會改東西。
+- **發文服務不要接成整合**：Zernio 這種發文服務走第 8 部分的發文月曆（有老闆核准），不要在外部整合打開它的發文工具，不然 AI 可以直接發、繞過核准。
+- **用的是授權那個帳號的身分**：整合連的是誰的帳號，AI 動作就算那個人做的。
+- **金鑰只存在 Vault**，只有老闆在管理後台輸入；每次呼叫都有紀錄（誰、哪個工具、成功沒有，不記內容）。
 
 ## 第 8 部分：Zernio 社群發文（可以晚點做）
 
 1. 【換你做】zernio.com 註冊、連結社群帳號、建立 API key，然後 `npm run set-secret -- ZERNIO_API_KEY`，再跑一次 `npx supabase secrets set --env-file .secrets/edge-secrets.env --project-ref <Project ID>`。
-2. **先試跑**：預設就是試跑模式（`ZERNIO_DRY_RUN` 沒設或不是 0），核准後不會真的發。
-3. 對照官方文件 `https://docs.zernio.com/llms.txt`，檢查 `supabase/functions/_shared/zernio.ts` 裡標了 `VERIFY` 的路徑和欄位，跟學員一起改到一致。
-4. 小鎮廣播站新增一篇草稿 → 老闆核准 → 回報「試跑」→ 狀態變「已排程」。
-5. 都對了，學員說可以真的發，才 `npm run set-secret -- ZERNIO_DRY_RUN` 輸入 `0`，再送一次 secrets。第一篇真的發文要學員親自核准，發完一起確認。
+2. **不要把 Zernio 接成「外部整合」的會改東西工具**：發文一律走小鎮發文月曆，老闆核准才送。
+3. **先試跑**：預設就是試跑模式（`ZERNIO_DRY_RUN` 沒設或不是 0），核准後不會真的發。
+4. 對照官方文件 `https://docs.zernio.com/llms.txt`，檢查 `supabase/functions/_shared/zernio.ts` 裡標了 `VERIFY` 的路徑和欄位，跟學員一起改到一致。
+5. 小鎮廣播站新增一篇草稿 → 老闆核准 → 回報「試跑」→ 狀態變「已排程」。
+6. 都對了，學員說可以真的發，才 `npm run set-secret -- ZERNIO_DRY_RUN` 輸入 `0`，再送一次 secrets。第一篇真的發文要學員親自核准，發完一起確認。
 
 ## 第 9 部分：收尾
 
@@ -231,8 +263,18 @@ graphify 會把一個資料夾畫成互動式知識圖譜（`graph.html`），�
 - slug：`種類:名稱`，只能用小寫英數和 `.`、`_`、`-`，例如 `sop:refund-flow`、`log:2026-12-15-weekly`、`person:amy`。
 - 種類常用：`sop`、`doc`、`document`、`note`、`log`、`file`、`decision`，以及實體卡 `person`、`project`、`course`、`tool`、`platform`、`org`、`topic`。
 - 部門：一開始有 general 總務、marketing 行銷、course 課程、service 客服，用 `add_department` 加新的。
-- 機密卡片（`sensitivity: restricted`）不會備份到雲端硬碟、不會匯出、只有 admin 權限看得到全文。
+- 機密卡片（`sensitivity: restricted`）不會備份到雲端硬碟、不會匯出、只有 admin 權限看得到、改得了。一張卡改成限閱或被刪掉，雲端硬碟上的舊備份會被丟進垃圾桶（Google 雲端硬碟垃圾桶 30 天後自動清掉）。
+- 狀態：`active` 確認過、`unverified` 推測或還沒查證、`draft` 草稿、`outdated` 過時（不要刪卡）。
 - 不要把金鑰、通行碼、密碼、客戶個資寫進卡片。
+
+## 已經照舊版建好的學員：怎麼更新
+
+1. `git pull` 拿到新版（或在 GitHub 把範本的更新合併進自己的 repo）。
+2. `npx supabase db push`（只會多跑 0008）。
+3. 重新部署 5 個 Edge Function（第 4 部分第 1 步的指令）。
+4. Vercel 會自動重新部署網頁。
+5. 照第 4 部分第 6、7 步，把 Claude Code 的通行碼改成從環境變數讀：先 `claude mcp remove knowledge-mcp --scope user`，再重新加。舊設定檔裡有通行碼明文，換好之後建議在管理後台停用舊的那組、發一組新的。
+6. 管理後台「外部整合」：會改東西的工具現在預設關閉。檢查每個整合，只有真的需要、而且不會繞過核准的才打開。
 
 ## 出問題時
 

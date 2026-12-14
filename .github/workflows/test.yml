@@ -1,0 +1,41 @@
+# 自動檢查：每次 push 或開 PR，就在 GitHub 上開一個全新的 Postgres 16＋pgvector，
+# 跑型別檢查、SQL 權限檢查、知識庫 MCP／管理後台／發文流程測試、網頁 build。
+# 不會連到你的 Supabase、不需要任何金鑰。
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Postgres 用戶端工具
+        run: sudo apt-get update -q && sudo apt-get install -y -q postgresql-client
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:sql
+      - run: npm test
+      - name: 網頁 build
+        working-directory: web
+        run: npm ci && npm run build

@@ -65,6 +65,9 @@ describe("後台與發文（本機資料庫）", { skip: !hasPg() && "沒有本�
     assert.equal((await post(aal1, { action: "overview" })).status, 403, "沒完成兩步驟不能進");
     const staff = kbAdminHandler({ sql, supabaseUrl: "", anonKey: "", userOverride: { id: STAFF, email: null, aal: "aal2" } });
     assert.equal((await post(staff, { action: "overview" })).status, 403, "不在管理員名單不能進");
+    await sql`insert into knowledge.panel_admins (user_id) values (${STAFF})`;
+    assert.equal((await post(staff, { action: "overview" })).status, 403, "在管理員名單、但不是老闆也不能進");
+    await sql`delete from knowledge.panel_admins where user_id = ${STAFF}`;
 
     const admin = kbAdminHandler({ sql, supabaseUrl: "", anonKey: "", userOverride: { id: OWNER, email: "owner@example.com", aal: "aal2" } });
     const ov = await post(admin, { action: "overview" });
@@ -88,10 +91,11 @@ describe("後台與發文（本機資料庫）", { skip: !hasPg() && "沒有本�
     const world = fakeWorld();
     const admin = kbAdminHandler({ sql, supabaseUrl: "", anonKey: "", fetchFn: world.fetchFn, userOverride: { id: OWNER, email: "o@example.com", aal: "aal2" } });
     const r = await post(admin, { action: "save_connector", slug: "weather", name: "天氣", url: "https://mcp.example.com/mcp", auth_type: "key", header_name: "X-Api-Key", header_prefix: "", key: "ext-secret-key-123456" });
-    assert.deepEqual(r.body, { ok: true, tools: ["weather"] });
+    assert.deepEqual(r.body, { ok: true, tools: ["weather", "send_alert"] });
     const ov = await post(admin, { action: "overview" });
     assert.ok(!JSON.stringify(ov.body).includes("ext-secret-key-123456"));
     assert.equal(ov.body.connectors[0].has_key, true);
+    assert.equal(ov.body.connectors[0].allow_write_tools, false, "會改東西的工具預設關閉");
     const local = await post(admin, { action: "save_connector", slug: "evil", url: "https://localhost/mcp" });
     assert.equal(local.status, 400, "不能連 localhost");
   });
@@ -102,7 +106,9 @@ describe("後台與發文（本機資料庫）", { skip: !hasPg() && "沒有本�
                           values ('instagram', 'acc_ig', '新課程開跑', 'https://demo.b-cdn.net/post-images/2026-12-14-a.jpg', now() + interval '2 hours') returning id`;
     const staff = socialSendHandler({ sql, zernio, supabaseUrl: "", anonKey: "", userOverride: { id: STAFF, email: null, aal: "aal1" } });
     assert.equal((await post(staff, { action: "approve_draft", id: d.id })).status, 403);
-    const owner = socialSendHandler({ sql, zernio, supabaseUrl: "", anonKey: "", userOverride: { id: OWNER, email: null, aal: "aal1" } });
+    const ownerAal1 = socialSendHandler({ sql, zernio, supabaseUrl: "", anonKey: "", userOverride: { id: OWNER, email: null, aal: "aal1" } });
+    assert.equal((await post(ownerAal1, { action: "approve_draft", id: d.id })).status, 403, "老闆沒完成兩步驟驗證也不能核准");
+    const owner = socialSendHandler({ sql, zernio, supabaseUrl: "", anonKey: "", userOverride: { id: OWNER, email: null, aal: "aal2" } });
     const [r1, r2] = await Promise.all([post(owner, { action: "approve_draft", id: d.id }), post(owner, { action: "approve_draft", id: d.id })]);
     assert.deepEqual([r1.status, r2.status].sort(), [200, 409]);
     assert.equal(sent.length, 1);
@@ -110,7 +116,7 @@ describe("後台與發文（本機資料庫）", { skip: !hasPg() && "沒有本�
   });
 
   it("檢查沒過就擋下並退回原狀態；Zernio 失敗標成 failed 可以重試", async () => {
-    const owner = socialSendHandler({ sql, zernio, supabaseUrl: "", anonKey: "", userOverride: { id: OWNER, email: null, aal: "aal1" } });
+    const owner = socialSendHandler({ sql, zernio, supabaseUrl: "", anonKey: "", userOverride: { id: OWNER, email: null, aal: "aal2" } });
     const [d] = await sql`insert into public.drafts (platform, zernio_account_id, content, scheduled_at) values ('instagram', 'acc_ig', '待補', now() + interval '1 hour') returning id`;
     const r = await post(owner, { action: "approve_draft", id: d.id });
     assert.equal(r.status, 422);

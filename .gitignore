@@ -2,6 +2,10 @@
 .secrets/
 .env.local
 .env
+.env.*
+!.env.example
+web/.env.*
+!web/.env.example
 web/.env.local
 *.token
 client_secret*.json
