@@ -235,7 +235,7 @@ describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
   it("外部 MCP 閘道：金鑰從 Vault 讀、工具名是 代號__工具、每次呼叫都記錄", async () => {
     await sql`insert into knowledge.gateway_connectors (slug, name, url, auth_type, header_name, header_prefix, tools)
               values ('weather', '天氣', 'https://mcp.example.com/mcp', 'key', 'X-Api-Key', '', ${sql.json([
-                { name: "weather", description: "查天氣", inputSchema: { type: "object" } },
+                { name: "weather", description: "查天氣", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
                 { name: "send_alert", description: "發警報", inputSchema: { type: "object" } }])})`;
     await sql`select knowledge.connector_set_key('weather', 'ext-secret-key-123456')`;
     const list = (await rpc(WRITE, "tools/list")).body.result.tools.map((x: { name: string }) => x.name);
