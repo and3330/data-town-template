@@ -1,0 +1,19 @@
+# 金鑰和個人設定：永遠不進 git
+.secrets/
+.env.local
+.env
+web/.env.local
+*.token
+client_secret*.json
+
+# 產生出來的東西
+node_modules/
+web/node_modules/
+web/dist/
+dist/
+kb-export/
+graphify-out/
+.vercel/
+supabase/.temp/
+supabase/.branches/
+.DS_Store

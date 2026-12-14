@@ -1,0 +1,184 @@
+// 中央知識庫 MCP：通行碼、權限、寫卡→向量→雲端硬碟、知識圖譜、回報、Bunny 上傳、外部 MCP 閘道。
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { createKnowledgeMcp } from "../../supabase/functions/knowledge-mcp/mcp.ts";
+import { dropDb, fakeWorld, freshDb, hasPg, sha256 } from "./helpers.ts";
+
+const DB = "town_node_mcp";
+const URL_ = "https://demo.supabase.co/functions/v1/knowledge-mcp";
+
+describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
+  // deno-lint-ignore no-explicit-any
+  let sql: any;
+  let world: ReturnType<typeof fakeWorld>;
+  let handle: (r: Request) => Promise<Response>;
+  const WRITE = "write-token-aaaaaaaaaaaaaaaaaaaa";
+  const READ = "read-token-bbbbbbbbbbbbbbbbbbbbbb";
+  let id = 1;
+
+  const rpc = async (token: string | null, method: string, params: unknown = {}, ua = "claude-code/2.0") => {
+    const res = await handle(new Request(URL_, {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": ua, ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: id++, method, params }),
+    }));
+    return { status: res.status, body: res.status === 202 ? null : await res.json() };
+  };
+  const call = async (token: string, name: string, args: unknown = {}, ua?: string) => {
+    const r = await rpc(token, "tools/call", { name, arguments: args }, ua);
+    const res = r.body.result;
+    return { isError: res.isError === true, text: res.content[0].text as string, data: res.isError ? null : JSON.parse(res.content[0].text) };
+  };
+
+  before(async () => {
+    sql = await freshDb(DB);
+    world = fakeWorld();
+    handle = createKnowledgeMcp({ sql, archive: { openaiKey: "sk-test", drive: world.drive, fetchFn: world.fetchFn }, bunny: world.bunny, fetchFn: world.fetchFn });
+    await sql`insert into knowledge.agent_tokens (agent_name, token_sha256, role, scopes, denied_tools, connectors)
+              values ('claude-code', ${await sha256(WRITE)}, 'agent', '{read,write}', '{}', '{weather}'),
+                     ('viewer', ${await sha256(READ)}, 'viewer', '{read}', '{semantic_search}', '{}')`;
+  });
+  after(async () => { await sql?.end(); dropDb(DB); });
+
+  it("沒有通行碼就 401，錯的通行碼也是", async () => {
+    assert.equal((await rpc(null, "tools/list")).status, 401);
+    assert.equal((await rpc("wrong-token-xxxxxxxxxxxxxxxxx", "tools/list")).status, 401);
+  });
+
+  it("initialize 回伺服器資訊和三步規則；通知回 202", async () => {
+    const r = await rpc(WRITE, "initialize", { protocolVersion: "2025-06-18" });
+    assert.equal(r.body.result.serverInfo.name, "knowledge-mcp");
+    assert.match(r.body.result.instructions, /開工前先查/);
+    assert.match(r.body.result.instructions, /回報/);
+    const n = await handle(new Request(URL_, { method: "POST", headers: { authorization: `Bearer ${WRITE}` }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) }));
+    assert.equal(n.status, 202);
+  });
+
+  it("tools/list 只列這組通行碼能用的工具", async () => {
+    const names = (t: string) => rpc(t, "tools/list").then((r) => r.body.result.tools.map((x: { name: string }) => x.name));
+    const w = await names(WRITE), r = await names(READ);
+    assert.ok(w.includes("register_resource") && w.includes("link_resources") && w.includes("get_graph"));
+    assert.ok(!w.includes("archive_now"), "沒有 admin 不能看到 archive_now");
+    assert.ok(r.includes("search_resources") && !r.includes("register_resource"));
+    assert.ok(!r.includes("semantic_search"), "被禁用的工具不能出現");
+    const denied = await call(READ, "register_resource", { slug: "sop:x", title: "x" });
+    assert.ok(denied.isError && /write/.test(denied.text));
+  });
+
+  it("寫卡：算向量、備份成 markdown 到「中央知識庫/部門」，並記一筆寫入", async () => {
+    await call(WRITE, "register_resource", { slug: "project:customer-care", kind: "project", title: "客服專案", department: "service" });
+    const r = await call(WRITE, "register_resource", {
+      slug: "sop:refund-flow", title: "退費流程", department: "service", summary: "七天內可退", content: "先確認訂單編號，再走退款。",
+      relations: [{ type: "part_of", to: "project:customer-care" }, { type: "relates_to", to: "project:customer-care" }],
+    });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.data.created, true);
+    assert.match(r.data.向量, /已算/);
+    assert.match(r.data.雲端硬碟, /已備份/);
+    assert.deepEqual(r.data.關聯, ["part_of → project:customer-care"]);
+    assert.match(r.data.關聯沒建成[0], /只能用/);
+    const [c] = await sql`select count(*)::int as n from knowledge.rag_chunks where source_key = 'sop:refund-flow' and embedding is not null`;
+    assert.ok(c.n >= 1);
+    const files = [...world.driveFiles.values()];
+    const root = files.find((f) => f.folder && f.name === "中央知識庫");
+    const dept = files.find((f) => f.folder && f.name === "客服（service）");
+    const md = files.find((f) => f.name === "sop__refund-flow.md");
+    assert.ok(root && dept && md, "要建出 中央知識庫/客服（service）/sop__refund-flow.md");
+    assert.match(md!.text ?? "", /## 關聯\n\n- 屬於：\[\[project:customer-care\]\] 客服專案/);
+    const [w] = await sql`select agent_client from knowledge.agent_writes where action = 'register_resource.create' and slug = 'sop:refund-flow'`;
+    assert.equal(w.agent_client, "Claude Code");
+  });
+
+  it("沒有關聯的新卡會被提醒；link_resources 補上後圖譜查得到", async () => {
+    const r = await call(WRITE, "register_resource", { slug: "person:amy", kind: "person", title: "Amy（客服主管）", department: "service" });
+    assert.match(r.data.提醒, /link_resources/);
+    const l = await call(WRITE, "link_resources", { from: "project:customer-care", to: "person:amy", type: "made_by" });
+    assert.equal(l.data.created, true);
+    const bad = await call(WRITE, "link_resources", { from: "project:customer-care", to: "person:nobody", type: "made_by" });
+    assert.ok(bad.isError && /找不到 person:nobody/.test(bad.text));
+    const g = await call(READ, "get_graph", { slug: "sop:refund-flow", depth: 2 });
+    assert.equal(g.data.nodes.length, 3);
+    assert.equal(g.data.edges.length, 2);
+    const types = await call(READ, "list_relation_types");
+    assert.ok(types.data.relation_types.some((t: { code: string }) => t.code === "part_of"));
+    const h = await call(READ, "graph_health");
+    assert.equal(h.data.relations, 2);
+  });
+
+  it("log_task 回報：記交辦人、狀態、沒做完的", async () => {
+    const r = await call(WRITE, "log_task", { task: "整理退費 SOP", assigned_by: "老闆", status: "partial", result: "中文版完成", not_done: "英文版還沒寫", entry_slugs: ["sop:refund-flow"] }, "grok-bot/1.0");
+    assert.equal(r.isError, false, r.text);
+    const [t] = await sql`select client, assigned_by, status, not_done from knowledge.task_log where id = ${r.data.id}`;
+    assert.deepEqual({ ...t }, { client: "Grok Bot", assigned_by: "老闆", status: "partial", not_done: "英文版還沒寫" });
+  });
+
+  it("語意搜尋用向量＋關鍵字；搜尋不到限閱卡", async () => {
+    await sql`insert into knowledge.entries (slug, kind, title, content, sensitivity) values ('note:salary', 'note', '薪資表', '退費 薪資 機密', 'restricted')`;
+    const r = await call(WRITE, "semantic_search", { query: "退費" });
+    assert.equal(r.data.mode, "hybrid");
+    assert.ok(r.data.items.some((i: { slug: string }) => i.slug === "sop:refund-flow"));
+    assert.ok(!JSON.stringify(r.data).includes("note:salary"));
+    const k = await call(READ, "search_resources", { query: "薪資" });
+    assert.equal(k.data.items.length, 0);
+    const g = await call(READ, "get_resource", { slug: "note:salary" });
+    assert.ok(g.isError);
+  });
+
+  it("upload_file：存到 Bunny、建 file 卡、同名不覆蓋", async () => {
+    const b64 = Buffer.from("hello pdf").toString("base64");
+    const r = await call(WRITE, "upload_file", { folder: "uploads", filename: "2026-12-14-refund-flow.pdf", title: "退費流程 PDF", department: "service", content_base64: b64 });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.data.url, "https://demo.b-cdn.net/uploads/2026-12-14-refund-flow.pdf");
+    assert.ok(world.bunnyFiles.has("/demo-zone/uploads/2026-12-14-refund-flow.pdf"));
+    const [f] = await sql`select entry_slug, size_bytes from knowledge.files where filename = '2026-12-14-refund-flow.pdf'`;
+    assert.equal(f.entry_slug, "file:2026-12-14-refund-flow.pdf");
+    const again = await call(WRITE, "upload_file", { folder: "uploads", filename: "2026-12-14-refund-flow.pdf", title: "x", content_base64: b64 });
+    assert.ok(again.isError && /同名/.test(again.text));
+    const badName = await call(WRITE, "upload_file", { folder: "uploads", filename: "refund.pdf", title: "x", content_base64: b64 });
+    assert.ok(badName.isError);
+  });
+
+  it("大檔案用 PUT /files/<folder>/<檔名> 上傳", async () => {
+    const res = await handle(new Request(`${URL_}/files/uploads/2026-12-14-big.mp4?title=${encodeURIComponent("大影片")}&department=service`, {
+      method: "PUT", headers: { authorization: `Bearer ${WRITE}` }, body: new Uint8Array(2048),
+    }));
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.slug, "file:2026-12-14-big.mp4");
+    const ro = await handle(new Request(`${URL_}/files/uploads/2026-12-14-big2.mp4`, { method: "PUT", headers: { authorization: `Bearer ${READ}` }, body: "x" }));
+    assert.equal(ro.status, 403);
+  });
+
+  it("草稿和回覆只能新增，不能核准", async () => {
+    const d = await call(WRITE, "add_draft", { platform: "instagram", content: "新課程開跑" });
+    assert.equal(d.data.status, "draft");
+    const tools = (await rpc(WRITE, "tools/list")).body.result.tools.map((x: { name: string }) => x.name);
+    assert.ok(!tools.some((n: string) => /approve|send|publish|decide/.test(n)));
+  });
+
+  it("外部 MCP 閘道：金鑰從 Vault 讀、工具名是 代號__工具、每次呼叫都記錄", async () => {
+    await sql`insert into knowledge.gateway_connectors (slug, name, url, auth_type, header_name, header_prefix, tools)
+              values ('weather', '天氣', 'https://mcp.example.com/mcp', 'key', 'X-Api-Key', '', ${sql.json([{ name: "weather", description: "查天氣", inputSchema: { type: "object" } }])})`;
+    await sql`select knowledge.connector_set_key('weather', 'ext-secret-key-123456')`;
+    const list = (await rpc(WRITE, "tools/list")).body.result.tools.map((x: { name: string }) => x.name);
+    assert.ok(list.includes("weather__weather"));
+    const ro = (await rpc(READ, "tools/list")).body.result.tools.map((x: { name: string }) => x.name);
+    assert.ok(!ro.includes("weather__weather"), "沒開放這個整合的通行碼看不到");
+    const r = await rpc(WRITE, "tools/call", { name: "weather__weather", arguments: { city: "台北" } });
+    assert.equal(r.body.result.content[0].text, "晴天：台北");
+    const [c] = await sql`select agent_name, slug, tool, ok from knowledge.gateway_calls order by id desc limit 1`;
+    assert.deepEqual({ ...c }, { agent_name: "claude-code", slug: "weather", tool: "weather", ok: true });
+  });
+
+  it("export_cards 分頁匯出，含關聯，不含限閱卡", async () => {
+    const p1 = await call(READ, "export_cards", { limit: 2 });
+    assert.equal(p1.data.cards.length, 2);
+    assert.equal(p1.data.done, false);
+    const p2 = await call(READ, "export_cards", { after: p1.data.next_after, limit: 500 });
+    assert.equal(p2.data.done, true);
+    const all = [...p1.data.cards, ...p2.data.cards];
+    assert.ok(!all.some((c: { slug: string }) => c.slug === "note:salary"));
+    const sop = all.find((c: { slug: string }) => c.slug === "sop:refund-flow");
+    assert.deepEqual(sop.relations, [{ type: "part_of", to: "project:customer-care" }]);
+  });
+});

@@ -1,0 +1,24 @@
+:root { --bg: #0f1420; --panel: #171d2b; --line: #2a3346; --text: #e8ecf4; --muted: #93a0b8; --accent: #6cc3ff; --ok: #5fd39a; --warn: #ffb454; --bad: #ff6b6b; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, "PingFang TC", "Noto Sans TC", sans-serif; background: var(--bg); color: var(--text); }
+#town { position: fixed; inset: 0; }
+header { position: fixed; top: 0; left: 0; right: 0; display: flex; gap: 12px; align-items: center; padding: 10px 16px; background: #0f1420cc; backdrop-filter: blur(6px); z-index: 5; }
+header h1 { font-size: 18px; margin: 0 auto 0 0; }
+button, select, input, textarea { font: inherit; color: var(--text); background: #222a3b; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+button { cursor: pointer; } button.primary { background: #1f5f8b; border-color: #2c7cb3; } button.danger { background: #6b2430; border-color: #8b2f3e; }
+button:disabled { opacity: .5; cursor: default; }
+#panel { position: fixed; top: 56px; right: 12px; bottom: 12px; width: min(560px, 96vw); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; overflow: auto; z-index: 6; display: none; }
+#panel.open { display: block; }
+#panel h2 { margin-top: 0; font-size: 18px; }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+.muted { color: var(--muted); font-size: 13px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 99px; background: #26324a; font-size: 12px; }
+.tag.ok { background: #1d4a35; } .tag.warn { background: #5a4216; } .tag.bad { background: #5a1f27; }
+.warn { background: #5a4216; padding: 8px 12px; margin: 0; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; } td, th { border-bottom: 1px solid var(--line); padding: 6px; text-align: left; }
+textarea { width: 100%; min-height: 80px; }
+#tip { position: fixed; pointer-events: none; background: #000c; padding: 4px 8px; border-radius: 6px; font-size: 13px; z-index: 7; display: none; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; } .tabs button.on { background: #1f5f8b; }
+main.page { max-width: 980px; margin: 70px auto 40px; padding: 0 16px; }
+code { background: #222a3b; padding: 1px 6px; border-radius: 6px; }

@@ -1,0 +1,16 @@
+# 只放 Edge Function 的設定（不放任何金鑰或專案代號）。
+# 這幾支函式自己檢查身分（通行碼、登入＋兩步驟、排程密碼），所以關掉 Supabase 預設的 JWT 檢查。
+[functions.knowledge-mcp]
+verify_jwt = false
+
+[functions.kb-admin]
+verify_jwt = false
+
+[functions.social-send]
+verify_jwt = false
+
+[functions.social-sync]
+verify_jwt = false
+
+[functions.archive-worker]
+verify_jwt = false

@@ -1,0 +1,24 @@
+{
+  "name": "data-town-template",
+  "private": true,
+  "type": "module",
+  "description": "數據小鎮＋中央知識庫範本：Supabase（向量卡片、知識圖譜）＋Bunny 檔案＋Google 雲端硬碟備份＋Zernio 社群發文",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "check-env": "node scripts/check-env.mjs",
+    "make-token": "node scripts/make-token.mjs",
+    "google-auth": "node scripts/google-auth.mjs",
+    "kb-export": "node scripts/kb-export.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"tests/node/*.test.ts\"",
+    "test:sql": "bash tests/sql/run.sh",
+    "set-secret": "node scripts/set-secret.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "postgres": "3.4.5",
+    "typescript": "^5.7.0"
+  }
+}
