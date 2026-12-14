@@ -255,6 +255,21 @@ describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
     assert.deepEqual({ ...c }, { agent_name: "claude-code", slug: "weather", tool: "weather", ok: true });
   });
 
+  it("外部整合「登入授權」型：用 Vault 裡的權杖呼叫，回應裡的權杖會被遮掉", async () => {
+    await sql`insert into knowledge.gateway_connectors (slug, name, url, auth_type, oauth, tools)
+              values ('notes', '筆記', 'https://notes.example.com/mcp', 'oauth',
+                      ${sql.json({ token_endpoint: "https://oauth.example.com/token", client_id: "client-1", resource: "https://notes.example.com/mcp" })},
+                      ${sql.json([{ name: "search_notes", description: "搜尋筆記", inputSchema: { type: "object" } }])})`;
+    await sql`update knowledge.agent_tokens set connectors = array_append(connectors, 'notes') where agent_name = 'claude-code'`;
+    const before = await rpc(WRITE, "tools/call", { name: "notes__search_notes", arguments: {} });
+    assert.equal(before.body.result.isError, true, "還沒授權要說清楚");
+    assert.match(before.body.result.content[0].text, /登入授權/);
+    await sql`select knowledge.connector_set_key('notes', ${JSON.stringify({ access_token: "at-77777777", refresh_token: "rt-1", expires_at: Date.now() + 3600_000 })})`;
+    const r = await rpc(WRITE, "tools/call", { name: "notes__search_notes", arguments: {} });
+    assert.equal(r.body.result.isError, undefined, JSON.stringify(r.body));
+    assert.equal(r.body.result.content[0].text, "用 [已遮蔽] 查到筆記");
+  });
+
   it("export_cards 分頁匯出，含關聯，不含限閱卡", async () => {
     const p1 = await call(READ, "export_cards", { limit: 2 });
     assert.equal(p1.data.cards.length, 2);

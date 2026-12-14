@@ -22,3 +22,17 @@ textarea { width: 100%; min-height: 80px; }
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; } .tabs button.on { background: #1f5f8b; }
 main.page { max-width: 980px; margin: 70px auto 40px; padding: 0 16px; }
 code { background: #222a3b; padding: 1px 6px; border-radius: 6px; }
+/* 管理後台：外部整合 */
+.flash { padding: 8px 12px; border-radius: 8px; } .flash.ok { background: #1d4a35; } .flash.bad { background: #5a1f27; }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0; } .steps > div { border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
+.gw-ok { border-left: 4px solid var(--ok); } .gw-need { border-left: 4px solid var(--warn); } .gw-bad { border-left: 4px solid var(--bad); } .gw-off { opacity: .7; }
+.gw-err { background: #5a1f27; padding: 6px 10px; border-radius: 6px; margin: 6px 0; }
+.gw p.next { color: var(--warn); margin: 6px 0; } .gw .row { margin-top: 6px; }
+.progress { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 8px; } .progress i { height: 6px; border-radius: 99px; background: var(--line); } .progress i.on { background: var(--ok); }
+.progress-l { display: grid; grid-template-columns: repeat(3, 1fr); font-size: 12px; }
+.svc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; } .svc-grid .card { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.pill { border-radius: 99px; padding: 3px 12px; } .pill.on { background: #1f5f8b; border-color: #2c7cb3; }
+.tag.t-ok { background: #1d4a35; } .tag.t-need { background: #5a4216; } .tag.t-bad { background: #5a1f27; }
+.conn-boxes { display: flex; flex-wrap: wrap; gap: 10px; }
+@media (max-width: 600px) { .steps { grid-template-columns: 1fr; } }
+[hidden] { display: none !important; }

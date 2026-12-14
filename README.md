@@ -32,7 +32,7 @@ Supabase、OpenAI（API）、Bunny.net、Google 帳號（Google Cloud）、Verce
 | 位置 | 內容 |
 |---|---|
 | `CLAUDE.md` | 給 Claude Code 的施工手冊（9 個部分） |
-| `supabase/migrations/` | 8 個 SQL：知識庫、向量和存檔、小鎮、管理後台、排程、知識圖譜和回報、安全修正 |
+| `supabase/migrations/` | 9 個 SQL：知識庫、向量和存檔、小鎮、管理後台、排程、知識圖譜和回報、安全修正、外部整合登入授權 |
 | `supabase/functions/` | `knowledge-mcp`（知識庫 MCP）、`kb-admin`（管理後台）、`archive-worker`（補存檔）、`social-send`、`social-sync` |
 | `web/` | 小鎮網頁和管理後台（Vite＋three.js，部署到 Vercel） |
 | `scripts/` | 環境檢查、輸入金鑰、產生通行碼、Google 授權、匯出給 graphify |

@@ -100,6 +100,55 @@ describe("後台與發文（本機資料庫）", { skip: !hasPg() && "沒有本�
     assert.equal(local.status, 400, "不能連 localhost");
   });
 
+  it("外部整合「登入授權」：自動登記 → 登入頁 → 導回換權杖存進 Vault → 讀工具；權杖過期自動換新", async () => {
+    const world = fakeWorld();
+    const admin = kbAdminHandler({ sql, supabaseUrl: "https://demo.supabase.co", anonKey: "", fetchFn: world.fetchFn, userOverride: { id: OWNER, email: "o@example.com", aal: "aal2" } });
+    const saved = await post(admin, { action: "save_connector", slug: "notes", name: "筆記", url: "https://notes.example.com/mcp", auth_type: "oauth", catalog_key: "notes" });
+    assert.deepEqual(saved.body, { ok: true, needs_login: true }, "還沒授權就不測試，請老闆登入");
+
+    const start = await post(admin, { action: "oauth_start", slug: "notes" });
+    assert.equal(start.status, 200, JSON.stringify(start.body));
+    const auth = new URL(start.body.authorize_url);
+    assert.equal(auth.origin + auth.pathname, "https://oauth.example.com/authorize");
+    assert.equal(auth.searchParams.get("code_challenge_method"), "S256");
+    assert.equal(auth.searchParams.get("redirect_uri"), "https://demo.supabase.co/functions/v1/kb-admin");
+    assert.deepEqual(world.oauth.registered, ["https://demo.supabase.co/functions/v1/kb-admin"]);
+    const state = auth.searchParams.get("state")!;
+
+    const anon = kbAdminHandler({ sql, supabaseUrl: "https://demo.supabase.co", anonKey: "", fetchFn: world.fetchFn });
+    const bad = await anon(new Request(`https://demo.supabase.co/functions/v1/kb-admin?state=${"x".repeat(40)}&code=good-code`));
+    assert.equal(bad.status, 400, "不認得的 state 要擋");
+    const cb = await anon(new Request(`https://demo.supabase.co/functions/v1/kb-admin?state=${state}&code=good-code`));
+    const page = await cb.text();
+    assert.equal(cb.status, 200, page);
+    assert.match(page, /已完成連接，讀到 1 個工具/);
+    assert.ok(!page.includes("at-1") && !page.includes("rt-1"), "權杖不能出現在頁面上");
+    const again = await anon(new Request(`https://demo.supabase.co/functions/v1/kb-admin?state=${state}&code=good-code`));
+    assert.equal(again.status, 400, "同一個 state 不能用兩次");
+
+    const ov = await post(admin, { action: "overview" });
+    const c = ov.body.connectors.find((x: { slug: string }) => x.slug === "notes");
+    assert.equal(c.has_key, true);
+    assert.equal(c.tool_count, 1);
+    assert.equal(c.catalog_key, "notes");
+    assert.ok(!JSON.stringify(ov.body).includes("at-1") && !JSON.stringify(ov.body).includes("rt-1"), "後台不能回傳權杖");
+
+    // 權杖過期：測試連線時自動用 refresh_token 換新，存回 Vault
+    const [k] = await sql`select knowledge.connector_get_key('notes') as k`;
+    const tok = JSON.parse(k.k);
+    await sql`select knowledge.connector_set_key('notes', ${JSON.stringify({ ...tok, expires_at: Date.now() - 1000 })})`;
+    const t = await post(admin, { action: "test_connector", slug: "notes" });
+    assert.equal(t.body.ok, true, JSON.stringify(t.body));
+    assert.equal(world.oauth.refreshed, 1);
+    const [k2] = await sql`select knowledge.connector_get_key('notes') as k`;
+    assert.equal(JSON.parse(k2.k).access_token, "at-2");
+
+    // 換了網址：舊權杖清掉，要重新授權
+    await post(admin, { action: "save_connector", slug: "notes", name: "筆記", url: "https://notes.example.com/mcp2", auth_type: "oauth" });
+    const [k3] = await sql`select knowledge.connector_get_key('notes') as k`;
+    assert.equal(k3.k, "");
+  });
+
   it("只有老闆能核准；核准會送 Zernio 並帶 Idempotency-Key；連按兩次第二次 409", async () => {
     await sql`insert into public.social_accounts (platform, account_name, zernio_account_id) values ('instagram', 'demo.shop', 'acc_ig')`;
     const [d] = await sql`insert into public.drafts (platform, zernio_account_id, content, image_url, scheduled_at)

@@ -1,9 +1,11 @@
 // 中央知識庫大樓（kb-admin）的請求處理。
 //   request：AI 申請通行碼，不用登入（只收名稱、用途、通行碼的 sha256 指紋）。
+//   GET ?code=&state=：外部整合「登入授權」完成後，對方把瀏覽器導回這裡。不用登入，靠一次性的 state（15 分鐘內有效）辨認。
 //   其他動作：要登入、完成兩步驟驗證（aal2）、在 knowledge.panel_admins 名單裡，而且是小鎮名單裡的老闆（owner）。
 // 這裡從頭到尾都不會收到或回傳通行碼原文；外部 MCP 的金鑰只寫進 Vault，不會回傳。
 import { verifyUser, type AuthedUser } from "./auth.ts";
 import { createMcpClient } from "./mcpclient.ts";
+import { authorizeUrl, challengeOf, connectorAuth, discover, exchangeCode, randomToken, registerClient } from "./oauth.ts";
 import { bearer, CORS_HEADERS, HttpError, isObj, json, type Obj, safeHttpsUrl, safeMessage } from "./util.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -44,17 +46,15 @@ export function kbAdminHandler(deps: KbAdminDeps) {
     return user;
   }
 
+  const fetchFn = deps.fetchFn ?? fetch;
+  const redirectUri = `${deps.supabaseUrl.replace(/\/$/, "")}/functions/v1/kb-admin`;
+
   async function testConnector(slug: string) {
-    const [c] = await sql`select slug, url, auth_type, header_name, header_prefix from knowledge.gateway_connectors where slug = ${slug}`;
+    const [c] = await sql`select slug, url, auth_type, header_name, header_prefix, oauth from knowledge.gateway_connectors where slug = ${slug}`;
     if (!c) throw new HttpError(404, "沒有這個整合");
-    let headerValue: string | undefined;
-    if (c.auth_type === "key") {
-      const [k] = await sql`select knowledge.connector_get_key(${slug}) as k`;
-      if (!k?.k) throw new HttpError(400, "這個整合要金鑰，但還沒存");
-      headerValue = `${c.header_prefix ?? ""}${k.k}`;
-    }
     try {
-      const tools = await createMcpClient({ url: c.url, headerName: c.header_name, headerValue }, deps.fetchFn).listTools();
+      const auth = await connectorAuth(sql, c, fetchFn);
+      const tools = await createMcpClient({ url: c.url, headerName: auth.headerName, headerValue: auth.headerValue, secrets: auth.secrets }, fetchFn).listTools();
       await sql`update knowledge.gateway_connectors set tools = ${sql.json(tools)}, tools_checked_at = now(), last_error = null, updated_at = now() where slug = ${slug}`;
       return { ok: true, tools: tools.map((t) => t.name) };
     } catch (e) {
@@ -64,8 +64,45 @@ export function kbAdminHandler(deps: KbAdminDeps) {
     }
   }
 
+  // 登入授權完成：對方把瀏覽器導回來（GET ?code=&state=）。回一個簡單的頁面，請老闆回管理後台。
+  async function oauthCallback(req: Request): Promise<Response> {
+    const page = (msg: string, status = 200) => new Response(
+      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>外部整合</title>` +
+      `<body style="font-family:system-ui,sans-serif;max-width:560px;margin:60px auto;padding:0 16px;line-height:1.7">` +
+      `<h2>外部整合</h2><p>${msg.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!)}</p>` +
+      `<p style="color:#666">可以關掉這個分頁，回到管理後台；後台會自動更新。</p></body>`,
+      { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
+    const q = new URL(req.url).searchParams;
+    const state = q.get("state") ?? "";
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(state)) return page("這個連結無效。", 400);
+    const [c] = await sql`select slug, oauth, oauth_pending from knowledge.gateway_connectors where oauth_pending->>'state' = ${state}`;
+    const pending = c?.oauth_pending;
+    if (!c || !isObj(pending) || !isObj(c.oauth) || typeof pending.created !== "number" || Date.now() - pending.created > 15 * 60_000) {
+      return page("這個連結已經失效，請回管理後台重新按「登入授權」。", 400);
+    }
+    // state 只能用一次：先清掉
+    await sql`update knowledge.gateway_connectors set oauth_pending = null, updated_at = now() where slug = ${c.slug}`;
+    const code = q.get("code");
+    if (!code || q.get("error")) {
+      await audit("oauth", "connector.oauth_cancel", c.slug);
+      return page("沒有完成授權（取消了，或對方回報失敗）。請回管理後台重新按「登入授權」。", 400);
+    }
+    try {
+      const tokens = await exchangeCode(fetchFn, c.oauth, pending, code);
+      await sql`select knowledge.connector_set_key(${c.slug}, ${JSON.stringify(tokens)})`;
+      await audit("oauth", "connector.oauth_done", c.slug);
+      const r = await testConnector(c.slug);
+      return page(r.ok ? `已完成連接，讀到 ${r.tools?.length ?? 0} 個工具。最後一步：在管理後台「通行碼」勾選哪些 AI 能用。` : `授權完成，但讀取工具失敗：${r.error}。請回管理後台按「測試連線」。`);
+    } catch (e) {
+      return page(e instanceof HttpError ? e.message : "連接失敗，請回管理後台重試。", 400);
+    }
+  }
+
   return async (req: Request): Promise<Response> => {
     if (req.method === "OPTIONS") return new Response(null, { headers: CORS_HEADERS });
+    if (req.method === "GET" && new URL(req.url).searchParams.has("state")) {
+      try { return await oauthCallback(req); } catch { return new Response("連接失敗，請回管理後台重試。", { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8" } }); }
+    }
     if (req.method !== "POST") return json(405, { error: "只接受 POST" });
     try {
       const body = await req.json().catch(() => null);
@@ -90,9 +127,13 @@ export function kbAdminHandler(deps: KbAdminDeps) {
                   from knowledge.agent_requests order by (status = 'pending') desc, created_at desc limit 50`,
             sql`select id, agent_name, role, scopes, denied_tools, connectors, enabled, note, last_used_at, created_at, left(token_sha256, 8) as fingerprint
                   from knowledge.agent_tokens order by enabled desc, agent_name`,
-            sql`select slug, name, url, auth_type, header_name, header_prefix, enabled, allow_write_tools, (secret_id is not null) as has_key,
-                       jsonb_array_length(tools) as tool_count, tools, tools_checked_at, last_error
-                  from knowledge.gateway_connectors order by slug`,
+            sql`select c.slug, c.name, c.url, c.auth_type, c.header_name, c.header_prefix, c.enabled, c.allow_write_tools, c.catalog_key,
+                       (c.secret_id is not null and coalesce((select length(s.decrypted_secret) from vault.decrypted_secrets s where s.id = c.secret_id), 0) > 0) as has_key,
+                       (c.oauth_pending is not null) as login_pending,
+                       jsonb_array_length(c.tools) as tool_count, c.tools, c.tools_checked_at, c.last_error,
+                       (select count(*)::int from knowledge.agent_tokens t where t.enabled and c.slug = any(t.connectors)) as token_count,
+                       (select count(*)::int from knowledge.gateway_calls g where g.slug = c.slug and g.at > now() - interval '7 days') as calls_7d
+                  from knowledge.gateway_connectors c order by c.slug`,
             sql`select at, agent_name, client, slug, tool, ok from knowledge.gateway_calls order by at desc limit 50`,
             sql`select created_at, agent_name, agent_client, action, target, slug from knowledge.agent_writes order by created_at desc limit 50`,
             sql`select at, actor, action, target, detail from knowledge.admin_audit order by at desc limit 50`,
@@ -152,20 +193,56 @@ export function kbAdminHandler(deps: KbAdminDeps) {
           const slug = String(body.slug ?? "");
           if (!/^[a-z][a-z0-9]{1,19}$/.test(slug)) throw new HttpError(400, "代號要 2–20 個小寫英數，英文字母開頭（不能有底線，工具名會變成 代號__工具）");
           const url = safeHttpsUrl(String(body.url ?? "")).toString();
-          const authType = body.auth_type === "key" ? "key" : "public";
+          const authType = ["key", "oauth"].includes(String(body.auth_type)) ? String(body.auth_type) : "public";
+          const catalogKey = typeof body.catalog_key === "string" && /^[a-z0-9-]{1,40}$/.test(body.catalog_key) ? body.catalog_key : null;
+          const [before] = await sql`select url, auth_type from knowledge.gateway_connectors where slug = ${slug}`;
           const headerName = String(body.header_name ?? "Authorization");
           const headerPrefix = body.header_prefix === undefined ? "Bearer " : String(body.header_prefix);
           const allowWrite = body.allow_write_tools === true; // 會改東西的工具（發文、寄信、刪除…）預設關閉
-          await sql`insert into knowledge.gateway_connectors (slug, name, url, auth_type, header_name, header_prefix, enabled, allow_write_tools)
-                    values (${slug}, ${String(body.name ?? slug)}, ${url}, ${authType}, ${headerName}, ${headerPrefix}, ${body.enabled !== false}, ${allowWrite})
+          await sql`insert into knowledge.gateway_connectors (slug, name, url, auth_type, header_name, header_prefix, enabled, allow_write_tools, catalog_key)
+                    values (${slug}, ${String(body.name ?? slug)}, ${url}, ${authType}, ${headerName}, ${headerPrefix}, ${body.enabled !== false}, ${allowWrite}, ${catalogKey})
                     on conflict (slug) do update set name = excluded.name, url = excluded.url, auth_type = excluded.auth_type,
                       header_name = excluded.header_name, header_prefix = excluded.header_prefix, enabled = excluded.enabled,
-                      allow_write_tools = excluded.allow_write_tools, updated_at = now()`;
-          if (typeof body.key === "string" && body.key.trim()) {
+                      allow_write_tools = excluded.allow_write_tools, catalog_key = coalesce(excluded.catalog_key, knowledge.gateway_connectors.catalog_key), updated_at = now()`;
+          // 換了網址或認證方式：舊的金鑰、權杖不能送到新網址，清掉要重新設定
+          if (before && (before.url !== url || before.auth_type !== authType)) {
+            await sql`update knowledge.gateway_connectors set oauth = null, oauth_pending = null, tools = '[]', updated_at = now() where slug = ${slug}`;
+            await sql`select knowledge.connector_set_key(${slug}, '') where exists (select 1 from knowledge.gateway_connectors where slug = ${slug} and secret_id is not null)`;
+          }
+          if (authType === "key" && typeof body.key === "string" && body.key.trim()) {
             await sql`select knowledge.connector_set_key(${slug}, ${body.key.trim()})`;
           }
-          await audit(actor, "connector.save", slug, { url, auth_type: authType, allow_write_tools: allowWrite, key_changed: typeof body.key === "string" && !!body.key.trim() });
+          await audit(actor, "connector.save", slug, { url, auth_type: authType, allow_write_tools: allowWrite, key_changed: authType === "key" && typeof body.key === "string" && !!body.key.trim() });
+          if (body.enabled === false) return json(200, { ok: true });
+          if (authType === "oauth") {
+            const [k] = await sql`select knowledge.connector_get_key(${slug}) as k`;
+            if (!k?.k) return json(200, { ok: true, needs_login: true });
+          }
           return json(200, await testConnector(slug));
+        }
+
+        case "connector_enable": {
+          const slug = String(body.slug ?? "");
+          const r = await sql`update knowledge.gateway_connectors set enabled = ${body.enabled === true}, updated_at = now() where slug = ${slug}`;
+          if (!r.count) throw new HttpError(404, "沒有這個整合");
+          await audit(actor, body.enabled === true ? "connector.enable" : "connector.disable", slug);
+          return json(200, { ok: true });
+        }
+
+        case "oauth_start": {
+          // 找授權伺服器 → 自動登記 → 產生一次性的 state 和 PKCE → 回傳對方的登入網址，讓瀏覽器開新分頁過去
+          const slug = String(body.slug ?? "");
+          const [c] = await sql`select slug, url, auth_type from knowledge.gateway_connectors where slug = ${slug}`;
+          if (!c) throw new HttpError(404, "沒有這個整合");
+          if (c.auth_type !== "oauth") throw new HttpError(400, "這個整合不是「登入授權」型");
+          const d = await discover(fetchFn, c.url);
+          const client = await registerClient(fetchFn, d, redirectUri);
+          const state = randomToken(32), verifier = randomToken(48);
+          const oauth = { authorization_endpoint: d.authorization_endpoint, token_endpoint: d.token_endpoint, client_id: client.client_id, scope: d.scope ?? null, resource: d.resource };
+          const pending = { state, verifier, client_secret: client.client_secret ?? null, redirect_uri: redirectUri, created: Date.now() };
+          await sql`update knowledge.gateway_connectors set oauth = ${sql.json(oauth)}, oauth_pending = ${sql.json(pending)}, updated_at = now() where slug = ${slug}`;
+          await audit(actor, "connector.oauth_start", slug);
+          return json(200, { authorize_url: authorizeUrl(d, client.client_id, redirectUri, state, await challengeOf(verifier)) });
         }
 
         case "test_connector": {
