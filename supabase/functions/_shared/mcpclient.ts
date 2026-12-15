@@ -1,6 +1,6 @@
 // 呼叫外部 MCP（Streamable HTTP）：initialize → tools/list 或 tools/call。
 // 只連 https 公開網址、不跟轉址；回應裡如果出現金鑰就遮掉。
-import { HttpError, isObj, safeHttpsUrl } from "./util.ts";
+import { assertPublicHost, HttpError, isObj, safeHttpsUrl } from "./util.ts";
 
 export interface McpTarget { url: string; headerName?: string; headerValue?: string }
 
@@ -17,7 +17,8 @@ function parseBody(text: string, contentType: string): Record<string, unknown> |
 }
 
 export function createMcpClient(t: McpTarget, fetchFn: typeof fetch = fetch, timeoutMs = 20_000) {
-  const url = safeHttpsUrl(t.url).toString();
+  const parsed = safeHttpsUrl(t.url);
+  const url = parsed.toString();
   let session = "";
   let nextId = 1;
   const mask = (s: string) => (t.headerValue && t.headerValue.length >= 8 ? s.split(t.headerValue).join("[已遮蔽]") : s);
@@ -30,6 +31,7 @@ export function createMcpClient(t: McpTarget, fetchFn: typeof fetch = fetch, tim
     if (session) headers["Mcp-Session-Id"] = session;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    await assertPublicHost(parsed);
     let res: Response;
     try {
       res = await fetchFn(url, { method: "POST", headers, body: JSON.stringify(payload), redirect: "manual", signal: ctrl.signal });

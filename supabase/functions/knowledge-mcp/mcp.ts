@@ -27,7 +27,10 @@ const PLATFORMS = ["facebook", "instagram", "threads", "x", "linkedin", "tiktok"
 const str = (max: number, extra: Obj = {}) => ({ type: "string", maxLength: max, ...extra });
 const obj = (properties: Obj, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 
+// 客戶端識別：優先看 X-KB-Client 標頭（cc、grok…），沒帶才從 User-Agent 猜
 function clientOf(req: Request, agentName: string): string {
+  const h = (req.headers.get("x-kb-client") ?? "").trim().toLowerCase();
+  if (/^[a-z0-9][a-z0-9-]{0,19}$/.test(h)) return h;
   const ua = (req.headers.get("user-agent") ?? "").toLowerCase();
   if (ua.includes("claude")) return "Claude Code";
   if (ua.includes("grok") || ua.includes("xai")) return "Grok Bot";
@@ -89,10 +92,16 @@ async function upsertCard(c: Ctx, a: Obj): Promise<{ slug: string; created: bool
   const [d] = await c.sql`select code from knowledge.departments where code = ${dept}`;
   if (!d) throw new HttpError(400, `沒有 ${dept} 這個部門，先用 list_departments 看有哪些，或請有 write 權限的 AI 用 add_department 新增`);
   const tags = Array.isArray(a.tags) ? (a.tags as unknown[]).map(String).slice(0, 20) : [];
+  // 限閱：沒帶 sensitivity 就沿用原本的值（不會不小心把限閱卡降成一般卡）；限閱卡只有 admin 能改
+  const [cur] = await c.sql`select sensitivity from knowledge.entries where slug = ${slug}`;
+  const isAdmin = c.agent.scopes.includes("admin");
+  if (cur?.sensitivity === "restricted" && !isAdmin) throw new HttpError(403, "這張是限閱卡，只有 admin 權限能改");
+  if (a.sensitivity !== undefined && !["normal", "restricted"].includes(String(a.sensitivity))) throw new HttpError(400, "sensitivity 只能是 normal 或 restricted");
+  const sensitivity = String(a.sensitivity ?? cur?.sensitivity ?? "normal");
   const [row] = await c.sql`
     insert into knowledge.entries (slug, kind, title, summary, content, department, project, tags, source_url, sensitivity, status, created_by, updated_by)
     values (${slug}, ${String(a.kind ?? slug.split(":")[0])}, ${String(a.title ?? "")}, ${a.summary ?? null}, ${a.content ?? null},
-            ${dept}, ${a.project ?? null}, ${tags}, ${a.source_url ?? null}, ${String(a.sensitivity ?? "normal")},
+            ${dept}, ${a.project ?? null}, ${tags}, ${a.source_url ?? null}, ${sensitivity},
             ${String(a.status ?? "active")}, ${c.agent.agent_name}, ${c.agent.agent_name})
     on conflict (slug) do update set kind = excluded.kind, title = excluded.title, summary = excluded.summary, content = excluded.content,
       department = excluded.department, project = excluded.project, tags = excluded.tags, source_url = excluded.source_url,
@@ -203,8 +212,8 @@ const TOOLS: Tool[] = [
       title: str(300, { minLength: 1 }), kind: str(20, { description: "doc／sop／note／log／file…，不填就用 slug 冒號前面那段" }),
       department: str(31, { description: "部門代號，用 list_departments 查" }), summary: str(2000), content: str(200000),
       tags: { type: "array", items: str(40), maxItems: 20 }, project: str(100), source_url: str(1000),
-      sensitivity: { type: "string", enum: ["normal", "restricted"], description: "restricted＝限閱：不算向量、不備份到雲端硬碟" },
-      status: { type: "string", enum: ["active", "draft", "outdated"] },
+      sensitivity: { type: "string", enum: ["normal", "restricted"], description: "restricted＝限閱：不算向量、不備份到雲端硬碟。更新時不填就沿用原本的值；限閱卡只有 admin 能改，要降回 normal 也要明確填" },
+      status: { type: "string", enum: ["active", "unverified", "draft", "outdated"], description: "active 確認過；unverified 推測或還沒查證；outdated 過時（不要刪卡，改成 outdated）" },
       relations: {
         type: "array", maxItems: 20, description: "這張卡和其他卡的關聯（知識圖譜）。type 用 list_relation_types 查，to 是另一張卡的 slug（要已經存在）",
         items: obj({ type: str(30), to: str(140, { pattern: SLUG }), note: str(300) }, ["type", "to"]),
@@ -402,16 +411,39 @@ async function storeFile(c: Ctx, folder: string, filename: string, bytes: Uint8A
   return { url: up.url, size: up.size, slug: card.slug, Bunny: "已存", ...archiveSummary(await archiveSoon(c, [card.slug])) };
 }
 
-const allowed = (t: { name: string; scope: Scope }, a: Agent) => a.scopes.includes(t.scope) && !a.denied_tools.includes(t.name);
+// viewer（例如小鎮看板用的通行碼）只能看數字，不管 scopes 怎麼設
+const VIEWER_TOOLS = ["town_stats"];
+const allowed = (t: { name: string; scope: Scope }, a: Agent) =>
+  (a.role !== "viewer" || VIEWER_TOOLS.includes(t.name)) && a.scopes.includes(t.scope) && !a.denied_tools.includes(t.name);
+
+// 外部整合的工具分兩種：只讀（查、列、看）和會改東西（發文、寄信、刪除、付款…）。
+// 分不出來的一律當成會改東西。會改東西的工具要同時：老闆在管理後台對這個整合打開「允許會改東西的工具」、通行碼有 write 權限。
+const WRITE_WORDS = new Set(["create", "update", "edit", "delete", "remove", "publish", "unpublish", "send", "post", "reply", "comment",
+  "retry", "upload", "cross", "approve", "reject", "pay", "charge", "transfer", "invite", "share", "set", "write", "put", "patch", "move",
+  "rename", "dismiss", "reconnect", "call", "run", "execute", "exec", "submit", "schedule", "cancel", "archive", "restore", "add", "insert",
+  "import", "trigger", "deploy", "apply", "merge", "purchase", "buy", "order", "refund", "generate", "save", "modify", "assign", "close",
+  "open", "start", "stop", "enable", "disable", "grant", "revoke", "drop", "clear", "reset", "sync", "push", "like", "follow", "block", "ban"]);
+const READ_WORDS = new Set(["get", "list", "search", "read", "show", "fetch", "find", "query", "describe", "lookup", "ask", "check", "count",
+  "view", "validate", "overview", "status", "health", "stats", "analytics", "info", "docs", "doc", "timeline", "metrics", "preview",
+  "structure", "contents", "question", "inspect", "browse", "explain", "summary", "summarize"]);
+export function gatewayToolKind(t: Obj): "read" | "write" {
+  const words = String(t.name ?? "").replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+|(?<=[a-z])(?=[0-9])/).filter(Boolean);
+  if (words.some((w) => WRITE_WORDS.has(w))) return "write";
+  const ann = isObj(t.annotations) ? t.annotations : {};
+  if (ann.destructiveHint === true) return "write";
+  if (ann.readOnlyHint === true || words.some((w) => READ_WORDS.has(w))) return "read";
+  return "write";
+}
 
 async function gatewayTools(sql: Sql, a: Agent): Promise<{ name: string; description: string; inputSchema: Obj; slug: string; tool: string }[]> {
-  if (!a.connectors.length || !a.scopes.includes("read")) return [];
-  const rows = await sql`select slug, name, tools from knowledge.gateway_connectors where enabled and slug = any(${a.connectors})`;
+  if (!a.connectors.length || !a.scopes.includes("read") || a.role === "viewer") return [];
+  const rows = await sql`select slug, name, tools, allow_write_tools from knowledge.gateway_connectors where enabled and slug = any(${a.connectors})`;
   const out = [];
   for (const r of rows) {
     for (const t of Array.isArray(r.tools) ? r.tools : []) {
       const name = `${r.slug}__${t.name}`;
       if (a.denied_tools.includes(name)) continue;
+      if (gatewayToolKind(t) === "write" && !(r.allow_write_tools === true && a.scopes.includes("write"))) continue;
       out.push({ name, slug: r.slug, tool: t.name, description: `［${r.name}］${t.description ?? ""}`.slice(0, 1000),
         inputSchema: isObj(t.inputSchema) ? t.inputSchema : { type: "object" } });
     }
@@ -444,7 +476,9 @@ const INSTRUCTIONS = [
   "2. 看懂再做：查到的卡要讀完（get_resource），弄懂之後才動手。",
   "3. 做完寫回並回報：用 register_resource 寫卡，並用 relations 或 link_resources 連到相關的實體卡（知識圖譜）；再用 log_task 回報（誰交辦、結果、沒做完的）。也要在對話裡跟交辦的人說，只寫回知識庫不算回報完成。",
   "檔案用 upload_file 存到 Bunny。卡片會自動算向量、備份到 Google 雲端硬碟「中央知識庫」資料夾。",
-  "不要寫入金鑰、通行碼、密碼或個資。草稿和回覆只能新增，核准和發送只有老闆在小鎮上按。",
+  "不要寫入金鑰、通行碼、密碼或個資（這類卡片標 restricted，只寫「在哪」，不寫值）。草稿和回覆只能新增，核准和發送只有老闆在小鎮上按。",
+  "只寫確認過的事；推測的 status 設 unverified，過時的設 outdated，不要刪卡。跟專案有關就更新那張 project: 卡的進度（最近做了什麼、還剩什麼）。",
+  "外部整合（工具名 代號__工具）是用授權那個帳號的身分在動作；會改東西的工具（發文、寄信、刪除、付款）預設關閉，就算看得到也要照核准流程，不要繞過草稿和審批。",
 ].join("\n");
 
 export function createKnowledgeMcp(deps: McpDeps) {
@@ -531,6 +565,7 @@ export function createKnowledgeMcp(deps: McpDeps) {
     const body = await req.json().catch(() => undefined);
     if (body === undefined) return json(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "JSON 格式錯誤" } });
     if (Array.isArray(body)) {
+      if (body.length > 20) return json(400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "一次最多 20 個請求" } });
       const out = (await Promise.all(body.filter(isObj).map((m) => rpc(m, c)))).filter(Boolean);
       return out.length ? json(200, out) : new Response(null, { status: 202, headers: CORS_HEADERS });
     }

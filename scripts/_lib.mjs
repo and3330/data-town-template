@@ -31,7 +31,7 @@ export function ensureSecretsDir() {
 export function writeSecret(name, value) {
   ensureSecretsDir();
   const p = join(SECRETS, name);
-  writeFileSync(p, value + "\n", { mode: 0o600 });
+  writeFileSync(p, value, { mode: 0o600 }); // 不加換行：直接用 < 檔案 餵給 vercel env add 時，標頭才不會多一個換行
   try { chmodSync(p, 0o600); } catch { /* Windows 沒有權限位元 */ }
   return p;
 }

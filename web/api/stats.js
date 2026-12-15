@@ -2,13 +2,13 @@
 // 用一組只有 read 權限的通行碼（Vercel 環境變數 TOWN_VIEWER_TOKEN）去問中央知識庫，通行碼不會送到瀏覽器。
 export default async function handler(req, res) {
   const url = process.env.KNOWLEDGE_MCP_URL;
-  const token = process.env.TOWN_VIEWER_TOKEN;
+  const token = (process.env.TOWN_VIEWER_TOKEN ?? "").trim();
   if (!url || !token) return res.status(503).json({ error: "小鎮看板還沒設定（Vercel 環境變數 KNOWLEDGE_MCP_URL、TOWN_VIEWER_TOKEN）" });
   try {
     const call = async (id, method, params) => {
       const r = await fetch(url, {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "user-agent": "town-board" },
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}`, "user-agent": "town-board", "x-kb-client": "town" },
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);

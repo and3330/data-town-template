@@ -8,6 +8,19 @@
 - **小鎮網頁** `vite build` 成功。
 - 範本裡沒有任何金鑰、公司網址或真實資料。
 
+## 2026-12-15 安全修正
+
+- 外部整合：會改東西的工具（發文、寄信、刪除、付款，以及分不出來的）預設關閉；要老闆對整合打開，而且通行碼有 write 才看得到。
+- 核准發文、回覆要完成兩步驟驗證（aal2）。
+- 管理後台只有老闆（小鎮名單的 owner）能進，不能只靠 panel_admins。
+- 限閱卡：沒帶 sensitivity 就沿用原值；只有 admin 能改；改成限閱或刪卡時，雲端硬碟舊備份丟進垃圾桶。
+- viewer 通行碼只能用 town_stats。
+- Claude Code 的通行碼改從環境變數 `KNOWLEDGE_MCP_TOKEN` 讀，設定檔不再有明文；支援 `X-KB-Client` 客戶端識別。
+- 外部網址會查 DNS，指到內網或本機的擋掉（只在 Edge Function 有效；DNS rebinding 這種查完才換位址的攻擊還是擋不完全）。
+- 批次請求最多 20 個；通行碼申請改成每個名稱每小時 3 筆、全系統 30 筆；卡片狀態多 unverified。
+- 加了 GitHub Actions：每次 push／PR 自動開 Postgres 16＋pgvector 跑全部檢查。
+- 本機：tsc、Deno 型別檢查（4 個 Edge Function）、不需要資料庫的測試、網頁 build 都過；需要資料庫的測試交給 GitHub Actions。
+
 ## 還沒實際跑過（要等學員照 CLAUDE.md 做的時候才會知道）
 
 - 真的建一個 Supabase 專案跑 `db push`、部署 Edge Function（本機沒有 Deno，Edge Function 只做了 TypeScript 檢查，沒有用 Deno 編譯）。

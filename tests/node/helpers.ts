@@ -30,7 +30,7 @@ export const sha256 = async (s: string) =>
 // 假的 OpenAI、Google Drive、Bunny、外部 MCP。calls 記下每一次呼叫，方便檢查。
 export function fakeWorld() {
   const calls: { method: string; url: string; body?: string }[] = [];
-  const driveFiles = new Map<string, { name: string; parent?: string; text?: string; folder?: boolean }>();
+  const driveFiles = new Map<string, { name: string; parent?: string; text?: string; folder?: boolean; trashed?: boolean }>();
   const bunnyFiles = new Map<string, Uint8Array>();
   let n = 0;
   const reply = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -68,6 +68,7 @@ export function fakeWorld() {
         const id = decodeURIComponent(u.pathname.split("/").pop()!);
         const f = driveFiles.get(id);
         if (f && u.pathname.startsWith("/upload/")) f.text = body;
+        else if (f && body && JSON.parse(body).trashed === true) f.trashed = true;
         return reply(200, { id });
       }
     }
@@ -88,7 +89,9 @@ export function fakeWorld() {
       if (init.headers && (init.headers as Record<string, string>)["X-Api-Key"] !== "ext-secret-key-123456") return reply(401, {});
       if (!("id" in msg)) return new Response(null, { status: 202 });
       if (msg.method === "initialize") return reply(200, { jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18" } }, { "mcp-session-id": "s1" });
-      if (msg.method === "tools/list") return reply(200, { jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "weather", description: "查天氣", inputSchema: { type: "object" } }] } });
+      if (msg.method === "tools/list") return reply(200, { jsonrpc: "2.0", id: msg.id, result: { tools: [
+        { name: "weather", description: "查天氣", inputSchema: { type: "object" } },
+        { name: "send_alert", description: "發警報給所有人", inputSchema: { type: "object" } }] } });
       if (msg.method === "tools/call") {
         return new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `晴天：${msg.params.arguments.city}` }] } })}\n\n`,
           { status: 200, headers: { "content-type": "text/event-stream" } });

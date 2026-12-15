@@ -1,7 +1,7 @@
 // Bunny Storage：學員自己的 Bunny 帳號當雲端空間，放圖片、PDF、影片等檔案。
 // 金鑰（Storage Zone 的 Password）只放 Supabase Secrets 的 BUNNY_STORAGE_KEY，只送往 Bunny 的 storage 主機。
 // 規則：檔名「日期-名稱.副檔名」、不覆蓋（同名就拒絕）、不刪除。
-import { HttpError, isObj, safeHttpsUrl, sha256Hex } from "./util.ts";
+import { assertPublicHost, HttpError, isObj, safeHttpsUrl, sha256Hex } from "./util.ts";
 
 export interface BunnyConfig { storageKey: string; zone: string; host?: string; cdnBase: string; maxBytes?: number }
 
@@ -91,6 +91,7 @@ export function createBunny(cfg: BunnyConfig, fetchFn: typeof fetch = fetch) {
   async function fetchUrl(raw: string): Promise<Uint8Array> {
     let u = safeHttpsUrl(raw);
     for (let hop = 0; hop < 4; hop++) {
+      await assertPublicHost(u);
       let res: Response;
       try { res = await fetchFn(u.toString(), { redirect: "manual" }); } catch { throw new HttpError(502, "連不到來源網址"); }
       if ([301, 302, 303, 307, 308].includes(res.status)) {

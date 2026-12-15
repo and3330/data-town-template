@@ -95,6 +95,18 @@ export function createDrive(cfg: DriveConfig, fetchFn: typeof fetch = fetch) {
     return String(r.id);
   }
 
-  return { ensureFolder, upsertMarkdown, rootName: cfg.rootName || "中央知識庫" };
+  // 丟進垃圾桶（限閱或刪掉的卡，舊備份不能留在雲端硬碟）；檔案已經不在就當成功
+  async function trash(fileId: string): Promise<void> {
+    try {
+      await call(`${API}/files/${encodeURIComponent(fileId)}?fields=id`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }),
+      });
+    } catch (e) {
+      if (/HTTP 404/.test(String((e as Error).message))) return;
+      throw e;
+    }
+  }
+
+  return { ensureFolder, upsertMarkdown, trash, rootName: cfg.rootName || "中央知識庫" };
 }
 export type Drive = ReturnType<typeof createDrive>;

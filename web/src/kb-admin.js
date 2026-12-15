@@ -90,8 +90,10 @@ function render(d) {
   } else if (tab === "connectors") {
     body = `<section class="card"><h3>新增或修改外部 MCP</h3><p class="muted">金鑰只存在 Supabase Vault，不會再顯示。網址只能是 https 公開網址。</p>
       <div class="row"><input id="c-slug" placeholder="代號（英文小寫）"><input id="c-name" placeholder="名稱"><input id="c-url" placeholder="https://..." style="flex:1"></div>
-      <div class="row"><select id="c-auth"><option value="public">不用金鑰</option><option value="key">要金鑰</option></select><input id="c-header" value="Authorization"><input id="c-prefix" value="Bearer "><input id="c-key" type="password" placeholder="金鑰（選填）"><button class="primary" id="c-go">儲存並測試</button></div></section>` +
-      d.connectors.map((c) => `<div class="card"><div class="row"><b>${esc(c.slug)}｜${esc(c.name)}</b><span class="tag ${c.last_error ? "bad" : "ok"}">${c.last_error ? "連不上" : `${c.tool_count ?? 0} 個工具`}</span><span class="muted">${esc(c.url)}${c.has_key ? "｜有金鑰" : ""}</span></div>
+      <div class="row"><select id="c-auth"><option value="public">不用金鑰</option><option value="key">要金鑰</option></select><input id="c-header" value="Authorization"><input id="c-prefix" value="Bearer "><input id="c-key" type="password" placeholder="金鑰（選填）"></div>
+      <div class="row"><label><input type="checkbox" id="c-write"> 允許會改東西的工具（發文、寄信、刪除、付款…）</label><button class="primary" id="c-go">儲存並測試</button></div>
+      <p class="warn">預設只開放查詢類工具。勾了之後，有 write 權限的 AI 能直接叫對方服務改東西，不會經過小鎮的核准。發文服務（例如 Zernio）請用小鎮的發文月曆，不要在這裡打勾。</p></section>` +
+      d.connectors.map((c) => `<div class="card"><div class="row"><b>${esc(c.slug)}｜${esc(c.name)}</b><span class="tag ${c.last_error ? "bad" : "ok"}">${c.last_error ? "連不上" : `${c.tool_count ?? 0} 個工具`}</span><span class="muted">${esc(c.url)}${c.has_key ? "｜有金鑰" : ""}</span><span class="tag ${c.allow_write_tools ? "bad" : "ok"}">${c.allow_write_tools ? "會改東西的工具：開" : "只開查詢類工具"}</span></div>
         ${c.last_error ? `<p class="warn">${esc(c.last_error)}</p>` : ""}<button data-test="${esc(c.slug)}">重新測試</button></div>`).join("");
   } else {
     const g = d.graph ?? {};
@@ -118,7 +120,7 @@ function render(d) {
   app.querySelectorAll("[data-toggle]").forEach((b) => (b.onclick = () => act({ action: "update_token", id: Number(b.dataset.toggle), enabled: b.dataset.on !== "true" })));
   app.querySelector("#c-go")?.addEventListener("click", () => act({ action: "save_connector", slug: app.querySelector("#c-slug").value.trim(), name: app.querySelector("#c-name").value,
     url: app.querySelector("#c-url").value.trim(), auth_type: app.querySelector("#c-auth").value, header_name: app.querySelector("#c-header").value, header_prefix: app.querySelector("#c-prefix").value,
-    key: app.querySelector("#c-key").value || undefined }));
+    key: app.querySelector("#c-key").value || undefined, allow_write_tools: app.querySelector("#c-write").checked }));
   app.querySelectorAll("[data-test]").forEach((b) => (b.onclick = () => act({ action: "test_connector", slug: b.dataset.test })));
 }
 

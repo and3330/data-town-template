@@ -1,11 +1,32 @@
 // 中央知識庫 MCP：通行碼、權限、寫卡→向量→雲端硬碟、知識圖譜、回報、Bunny 上傳、外部 MCP 閘道。
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createKnowledgeMcp } from "../../supabase/functions/knowledge-mcp/mcp.ts";
+import { createKnowledgeMcp, gatewayToolKind } from "../../supabase/functions/knowledge-mcp/mcp.ts";
+import { isPrivateIp } from "../../supabase/functions/_shared/util.ts";
 import { dropDb, fakeWorld, freshDb, hasPg, sha256 } from "./helpers.ts";
 
 const DB = "town_node_mcp";
 const URL_ = "https://demo.supabase.co/functions/v1/knowledge-mcp";
+
+describe("外部整合工具分類、內網 IP（不用資料庫）", () => {
+  it("查詢類算 read，發文、寄信、刪除、分不出來的算 write", () => {
+    for (const n of ["accounts_list", "posts_get", "show_inbox", "search_tools", "read_wiki_structure", "ask_wiki_question", "getAnalytics"]) {
+      assert.equal(gatewayToolKind({ name: n }), "read", n);
+    }
+    for (const n of ["posts_create", "posts_publish_now", "messages_send_inbox_message", "ui_send_message", "call_tool", "posts_delete",
+                     "publishNow", "do_magic", "get_and_delete"]) {
+      assert.equal(gatewayToolKind({ name: n }), "write", n);
+    }
+    assert.equal(gatewayToolKind({ name: "weather", annotations: { readOnlyHint: true } }), "read");
+    assert.equal(gatewayToolKind({ name: "list_x", annotations: { destructiveHint: true } }), "write");
+  });
+  it("內網、本機、雲端中繼資料 IP 都擋", () => {
+    for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"]) {
+      assert.equal(isPrivateIp(ip), true, ip);
+    }
+    for (const ip of ["8.8.8.8", "104.18.1.1", "2606:4700::1111"]) assert.equal(isPrivateIp(ip), false, ip);
+  });
+});
 
 describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
   // deno-lint-ignore no-explicit-any
@@ -14,6 +35,8 @@ describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
   let handle: (r: Request) => Promise<Response>;
   const WRITE = "write-token-aaaaaaaaaaaaaaaaaaaa";
   const READ = "read-token-bbbbbbbbbbbbbbbbbbbbbb";
+  const VIEWER = "viewer-token-dddddddddddddddddddd";
+  const ADMIN = "admin-token-eeeeeeeeeeeeeeeeeeeee";
   let id = 1;
 
   const rpc = async (token: string | null, method: string, params: unknown = {}, ua = "claude-code/2.0") => {
@@ -36,7 +59,9 @@ describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
     handle = createKnowledgeMcp({ sql, archive: { openaiKey: "sk-test", drive: world.drive, fetchFn: world.fetchFn }, bunny: world.bunny, fetchFn: world.fetchFn });
     await sql`insert into knowledge.agent_tokens (agent_name, token_sha256, role, scopes, denied_tools, connectors)
               values ('claude-code', ${await sha256(WRITE)}, 'agent', '{read,write}', '{}', '{weather}'),
-                     ('viewer', ${await sha256(READ)}, 'viewer', '{read}', '{semantic_search}', '{}')`;
+                     ('reader', ${await sha256(READ)}, 'agent', '{read}', '{semantic_search}', '{}'),
+                     ('town-viewer', ${await sha256(VIEWER)}, 'viewer', '{read}', '{}', '{weather}'),
+                     ('owner-cc', ${await sha256(ADMIN)}, 'owner', '{read,write,admin}', '{}', '{}')`;
   });
   after(async () => { await sql?.end(); dropDb(DB); });
 
@@ -63,6 +88,29 @@ describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
     assert.ok(!r.includes("semantic_search"), "被禁用的工具不能出現");
     const denied = await call(READ, "register_resource", { slug: "sop:x", title: "x" });
     assert.ok(denied.isError && /write/.test(denied.text));
+  });
+
+  it("viewer（小鎮看板）只能用 town_stats，就算 scopes 有 read、也勾了整合", async () => {
+    const names = (await rpc(VIEWER, "tools/list")).body.result.tools.map((x: { name: string }) => x.name);
+    assert.deepEqual(names, ["town_stats"]);
+    const ex = await call(VIEWER, "export_cards", {});
+    assert.ok(ex.isError, "viewer 不能匯出");
+    const ok = await call(VIEWER, "town_stats");
+    assert.equal(ok.isError, false, ok.text);
+  });
+
+  it("一次最多 20 個批次請求", async () => {
+    const batch = Array.from({ length: 21 }, (_, i) => ({ jsonrpc: "2.0", id: 1000 + i, method: "ping" }));
+    const res = await handle(new Request(URL_, { method: "POST", headers: { authorization: `Bearer ${WRITE}` }, body: JSON.stringify(batch) }));
+    assert.equal(res.status, 400);
+  });
+
+  it("X-KB-Client 標頭會記成客戶端", async () => {
+    const res = await handle(new Request(URL_, { method: "POST", headers: { authorization: `Bearer ${WRITE}`, "x-kb-client": "cc" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 999, method: "tools/call", params: { name: "log_task", arguments: { task: "測試客戶端", result: "ok" } } }) }));
+    const id = JSON.parse((await res.json()).result.content[0].text).id;
+    const [t] = await sql`select client from knowledge.task_log where id = ${id}`;
+    assert.equal(t.client, "cc");
   });
 
   it("寫卡：算向量、備份成 markdown 到「中央知識庫/部門」，並記一筆寫入", async () => {
@@ -124,6 +172,34 @@ describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
     assert.ok(g.isError);
   });
 
+  it("限閱卡：write 不能改；admin 更新時沒帶 sensitivity 不會被降成一般卡", async () => {
+    const w = await call(WRITE, "register_resource", { slug: "note:salary", title: "薪資表（改）", content: "公開了" });
+    assert.ok(w.isError && /限閱/.test(w.text), "write 權限不能蓋掉限閱卡");
+    const a = await call(ADMIN, "register_resource", { slug: "note:salary", title: "薪資表 2027", content: "放在人事資料夾" });
+    assert.equal(a.isError, false, a.text);
+    const [e] = await sql`select sensitivity, title from knowledge.entries where slug = 'note:salary'`;
+    assert.deepEqual({ ...e }, { sensitivity: "restricted", title: "薪資表 2027" });
+  });
+
+  it("卡片改成限閱或刪掉，雲端硬碟舊備份會丟進垃圾桶", async () => {
+    const r = await call(WRITE, "register_resource", { slug: "note:will-hide", title: "之後要藏起來", content: "暫時公開" });
+    assert.equal(r.isError, false, r.text);
+    const [s] = await sql`select a.drive_file_id from knowledge.archive_state a join knowledge.entries e on e.id = a.entry_id where e.slug = 'note:will-hide'`;
+    assert.ok(s.drive_file_id, "先有備份");
+    const h = await call(ADMIN, "register_resource", { slug: "note:will-hide", title: "之後要藏起來", content: "機密", sensitivity: "restricted" });
+    assert.equal(h.isError, false, h.text);
+    assert.equal(world.driveFiles.get(s.drive_file_id)?.trashed, true, "限閱後舊備份要進垃圾桶");
+
+    const r2 = await call(WRITE, "register_resource", { slug: "note:will-delete", title: "之後要刪", content: "x" });
+    assert.equal(r2.isError, false, r2.text);
+    const [s2] = await sql`select a.drive_file_id from knowledge.archive_state a join knowledge.entries e on e.id = a.entry_id where e.slug = 'note:will-delete'`;
+    await sql`delete from knowledge.entries where slug = 'note:will-delete'`;
+    await call(ADMIN, "archive_now", {});
+    assert.equal(world.driveFiles.get(s2.drive_file_id)?.trashed, true, "刪卡後舊備份要進垃圾桶");
+    const [n] = await sql`select count(*)::int as n from knowledge.drive_trash`;
+    assert.equal(n.n, 0);
+  });
+
   it("upload_file：存到 Bunny、建 file 卡、同名不覆蓋", async () => {
     const b64 = Buffer.from("hello pdf").toString("base64");
     const r = await call(WRITE, "upload_file", { folder: "uploads", filename: "2026-12-14-refund-flow.pdf", title: "退費流程 PDF", department: "service", content_base64: b64 });
@@ -158,12 +234,21 @@ describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
 
   it("外部 MCP 閘道：金鑰從 Vault 讀、工具名是 代號__工具、每次呼叫都記錄", async () => {
     await sql`insert into knowledge.gateway_connectors (slug, name, url, auth_type, header_name, header_prefix, tools)
-              values ('weather', '天氣', 'https://mcp.example.com/mcp', 'key', 'X-Api-Key', '', ${sql.json([{ name: "weather", description: "查天氣", inputSchema: { type: "object" } }])})`;
+              values ('weather', '天氣', 'https://mcp.example.com/mcp', 'key', 'X-Api-Key', '', ${sql.json([
+                { name: "weather", description: "查天氣", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+                { name: "send_alert", description: "發警報", inputSchema: { type: "object" } }])})`;
     await sql`select knowledge.connector_set_key('weather', 'ext-secret-key-123456')`;
     const list = (await rpc(WRITE, "tools/list")).body.result.tools.map((x: { name: string }) => x.name);
     assert.ok(list.includes("weather__weather"));
     const ro = (await rpc(READ, "tools/list")).body.result.tools.map((x: { name: string }) => x.name);
     assert.ok(!ro.includes("weather__weather"), "沒開放這個整合的通行碼看不到");
+    assert.ok(!list.includes("weather__send_alert"), "會改東西的工具預設看不到");
+    const blocked = await rpc(WRITE, "tools/call", { name: "weather__send_alert", arguments: {} });
+    assert.equal(blocked.body.result.isError, true, "也不能直接呼叫");
+    await sql`update knowledge.gateway_connectors set allow_write_tools = true where slug = 'weather'`;
+    const list2 = (await rpc(WRITE, "tools/list")).body.result.tools.map((x: { name: string }) => x.name);
+    assert.ok(list2.includes("weather__send_alert"), "老闆打開之後，有 write 的通行碼才看得到");
+    await sql`update knowledge.gateway_connectors set allow_write_tools = false where slug = 'weather'`;
     const r = await rpc(WRITE, "tools/call", { name: "weather__weather", arguments: { city: "台北" } });
     assert.equal(r.body.result.content[0].text, "晴天：台北");
     const [c] = await sql`select agent_name, slug, tool, ok from knowledge.gateway_calls order by id desc limit 1`;
