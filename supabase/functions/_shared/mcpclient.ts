@@ -2,7 +2,7 @@
 // 只連 https 公開網址、不跟轉址；回應裡如果出現金鑰就遮掉。
 import { assertPublicHost, HttpError, isObj, safeHttpsUrl } from "./util.ts";
 
-export interface McpTarget { url: string; headerName?: string; headerValue?: string }
+export interface McpTarget { url: string; headerName?: string; headerValue?: string; secrets?: string[] }
 
 function parseBody(text: string, contentType: string): Record<string, unknown> | null {
   if (contentType.includes("text/event-stream")) {
@@ -21,7 +21,8 @@ export function createMcpClient(t: McpTarget, fetchFn: typeof fetch = fetch, tim
   const url = parsed.toString();
   let session = "";
   let nextId = 1;
-  const mask = (s: string) => (t.headerValue && t.headerValue.length >= 8 ? s.split(t.headerValue).join("[已遮蔽]") : s);
+  const hide = [t.headerValue, ...(t.secrets ?? [])].filter((x): x is string => typeof x === "string" && x.length >= 8);
+  const mask = (s: string) => hide.reduce((acc, x) => acc.split(x).join("[已遮蔽]"), s);
 
   async function post(payload: Record<string, unknown>): Promise<Record<string, unknown> | null> {
     const headers: Record<string, string> = {

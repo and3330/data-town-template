@@ -21,6 +21,14 @@
 - 加了 GitHub Actions：每次 push／PR 自動開 Postgres 16＋pgvector 跑全部檢查。
 - 本機：tsc、Deno 型別檢查（4 個 Edge Function）、不需要資料庫的測試、網頁 build 都過；需要資料庫的測試交給 GitHub Actions。
 
+## 2026-12-15 外部整合：登入授權和新版畫面
+
+- 外部整合多一種「登入授權」（OAuth）：找授權伺服器 → 自動登記 → PKCE 授權碼 → 導回 kb-admin 換權杖 → 存進 Vault；快過期自動用 refresh_token 換新。
+- state 只能用一次、15 分鐘失效；換了網址或認證方式，舊金鑰和權杖會清掉。
+- 管理後台「外部整合」改成服務目錄＋每個整合的進度條和下一步；「通行碼」分頁改成勾選整合。
+- 測試用模擬的授權伺服器跑完整流程（登記、導回、換權杖、讀工具、過期換新、權杖不外流）；畫面用範例資料在瀏覽器看過。
+- 還沒用真的 Notion、Linear 等服務跑過；各服務的 MCP 網址以對方文件為準。
+
 ## 還沒實際跑過（要等學員照 CLAUDE.md 做的時候才會知道）
 
 - 真的建一個 Supabase 專案跑 `db push`、部署 Edge Function（本機沒有 Deno，Edge Function 只做了 TypeScript 檢查，沒有用 Deno 編譯）。

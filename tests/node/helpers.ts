@@ -33,6 +33,8 @@ export function fakeWorld() {
   const driveFiles = new Map<string, { name: string; parent?: string; text?: string; folder?: boolean; trashed?: boolean }>();
   const bunnyFiles = new Map<string, Uint8Array>();
   let n = 0;
+  // 假的「登入授權」服務：oauth.example.com 是授權伺服器，notes.example.com 是要登入才能用的 MCP
+  const oauth = { registered: [] as string[], issued: 0, refreshed: 0, lastAuthorize: null as URLSearchParams | null, expiresIn: 3600 };
   const reply = (status: number, body: unknown, headers: Record<string, string> = {}) =>
     new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
@@ -84,6 +86,46 @@ export function fakeWorld() {
         return reply(201, { HttpCode: 201 });
       }
     }
+    if (u.host === "notes.example.com") {
+      if (u.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        return reply(200, { resource: "https://notes.example.com/mcp", authorization_servers: ["https://oauth.example.com"], scopes_supported: ["notes.read"] });
+      }
+      if (u.pathname !== "/mcp") return reply(404, {});
+      const auth = (init.headers as Record<string, string> | undefined)?.["Authorization"] ?? "";
+      if (!/^Bearer at-\d+$/.test(auth)) {
+        return new Response(null, { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="https://notes.example.com/.well-known/oauth-protected-resource/mcp"' } });
+      }
+      const msg = JSON.parse(body ?? "{}");
+      if (!("id" in msg)) return new Response(null, { status: 202 });
+      if (msg.method === "initialize") return reply(200, { jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18" } });
+      if (msg.method === "tools/list") return reply(200, { jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "search_notes", description: "搜尋筆記", inputSchema: { type: "object" } }] } });
+      if (msg.method === "tools/call") return reply(200, { jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `用 ${auth.slice(7)} 查到筆記` }] } });
+    }
+    if (u.host === "oauth.example.com") {
+      if (u.pathname === "/.well-known/oauth-authorization-server") {
+        return reply(200, { issuer: "https://oauth.example.com", authorization_endpoint: "https://oauth.example.com/authorize", token_endpoint: "https://oauth.example.com/token",
+          registration_endpoint: "https://oauth.example.com/register", code_challenge_methods_supported: ["S256"] });
+      }
+      if (u.pathname === "/register" && method === "POST") {
+        const r = JSON.parse(body ?? "{}");
+        oauth.registered.push(r.redirect_uris?.[0]);
+        return reply(201, { client_id: "client-1" });
+      }
+      if (u.pathname === "/token" && method === "POST") {
+        const f = new URLSearchParams(body ?? "");
+        if (f.get("grant_type") === "authorization_code") {
+          if (f.get("code") !== "good-code" || !f.get("code_verifier") || f.get("client_id") !== "client-1") return reply(400, { error: "invalid_grant" });
+          oauth.issued++;
+          return reply(200, { access_token: `at-${oauth.issued}`, refresh_token: "rt-1", expires_in: oauth.expiresIn, token_type: "Bearer" });
+        }
+        if (f.get("grant_type") === "refresh_token" && f.get("refresh_token") === "rt-1") {
+          oauth.refreshed++; oauth.issued++;
+          return reply(200, { access_token: `at-${oauth.issued}`, expires_in: 3600, token_type: "Bearer" });
+        }
+        return reply(400, { error: "unsupported" });
+      }
+      return reply(404, {});
+    }
     if (u.host === "mcp.example.com") {
       const msg = JSON.parse(body ?? "{}");
       if (init.headers && (init.headers as Record<string, string>)["X-Api-Key"] !== "ext-secret-key-123456") return reply(401, {});
@@ -102,5 +144,5 @@ export function fakeWorld() {
 
   const drive = createDrive({ clientId: "cid", clientSecret: "csecret", refreshToken: "rtoken" }, fetchFn);
   const bunny = createBunny({ storageKey: "bunny-key", zone: "demo-zone", cdnBase: "https://demo.b-cdn.net" }, fetchFn);
-  return { fetchFn, calls, driveFiles, bunnyFiles, drive, bunny };
+  return { fetchFn, calls, driveFiles, bunnyFiles, drive, bunny, oauth };
 }

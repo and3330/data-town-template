@@ -5,6 +5,7 @@ import { runArchive, type ArchiveDeps, type ArchiveResult } from "../_shared/arc
 import type { Bunny } from "../_shared/bunny.ts";
 import { embedTexts, toVectorLiteral } from "../_shared/embed.ts";
 import { createMcpClient } from "../_shared/mcpclient.ts";
+import { connectorAuth } from "../_shared/oauth.ts";
 import { bearer, CORS_HEADERS, HttpError, isObj, json, type Obj, safeMessage, sha256Hex } from "../_shared/util.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -452,17 +453,13 @@ async function gatewayTools(sql: Sql, a: Agent): Promise<{ name: string; descrip
 }
 
 async function callGateway(c: Ctx, slug: string, tool: string, args: unknown) {
-  const [conn] = await c.sql`select slug, url, auth_type, header_name, header_prefix from knowledge.gateway_connectors where slug = ${slug} and enabled`;
+  const [conn] = await c.sql`select slug, url, auth_type, header_name, header_prefix, oauth from knowledge.gateway_connectors where slug = ${slug} and enabled`;
   if (!conn) throw new HttpError(404, "這個整合不存在或已停用");
-  let headerValue: string | undefined;
-  if (conn.auth_type === "key") {
-    const [k] = await c.sql`select knowledge.connector_get_key(${slug}) as k`;
-    if (!k?.k) throw new HttpError(503, "這個整合還沒設定金鑰");
-    headerValue = `${conn.header_prefix ?? ""}${k.k}`;
-  }
   let ok = false;
   try {
-    const r = await createMcpClient({ url: conn.url, headerName: conn.header_name, headerValue }, c.deps.fetchFn).callTool(tool, args);
+    const fetchFn = c.deps.fetchFn ?? fetch;
+    const auth = await connectorAuth(c.sql, conn, fetchFn);
+    const r = await createMcpClient({ url: conn.url, headerName: auth.headerName, headerValue: auth.headerValue, secrets: auth.secrets }, fetchFn).callTool(tool, args);
     ok = r.isError !== true;
     return r;
   } finally {
