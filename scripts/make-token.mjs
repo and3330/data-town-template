@@ -3,7 +3,8 @@
 //   node scripts/make-token.mjs claude-code          → 存到 .secrets/claude-code.token
 //   node scripts/make-token.mjs grok-bot --copy      → 另外複製到剪貼簿，方便貼到 Grok
 // 畫面上只會印「指紋」（sha256），通行碼本身不會出現在畫面、程式或 git 裡。
-// 資料庫也只存指紋：拿指紋去中央知識庫大樓申請，或請 Claude Code 用 SQL 登記。
+// 資料庫也只存指紋。Grok Bot 這類 AI 的指紋，請 Claude Code 用 register_token 登記（不用寫 SQL）；
+// 第一把（學員本人的 Claude Code）照 CLAUDE.md 第 4 部分用 SQL 登記。Grok Bot 的名稱請用 grok 開頭。
 import { randomBytes } from "node:crypto";
 import { copyToClipboard, fingerprint, readSecret, writeSecret } from "./_lib.mjs";
 

@@ -8,7 +8,7 @@ const ALLOWED = ["OPENAI_API_KEY", "BUNNY_STORAGE_ZONE", "BUNNY_STORAGE_KEY", "B
   "GOOGLE_DRIVE_ROOT_NAME", "ZERNIO_API_KEY", "ZERNIO_API_BASE", "ZERNIO_DRY_RUN"];
 const key = process.argv[2];
 if (!ALLOWED.includes(key)) {
-  console.error(`用法：node scripts/set-secret.mjs <名稱>\n可以設的名稱：${ALLOWED.join("、")}\n（Google 的三個值請用 npm run google-auth 設定）`);
+  console.error(`用法：node scripts/set-secret.mjs <名稱>\n可以設的名稱：${ALLOWED.join("、")}\n（Google 雲端硬碟不用金鑰：照 CLAUDE.md 第 5 部分用連接器登入）`);
   process.exit(1);
 }
 if (!process.stdin.isTTY) { console.error("請在自己的終端機視窗直接執行，才能隱藏輸入。"); process.exit(1); }

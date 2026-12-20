@@ -2,7 +2,7 @@
   "name": "data-town-template",
   "private": true,
   "type": "module",
-  "description": "數據小鎮＋中央知識庫範本：Supabase（向量卡片、知識圖譜）＋Bunny 檔案＋Google 雲端硬碟備份＋Zernio 社群發文",
+  "description": "數據小鎮＋中央知識庫範本：Supabase（向量卡片、知識圖譜）＋Google 雲端硬碟備份；選配 Bunny 檔案、Zernio 社群發文",
   "engines": {
     "node": ">=22.18"
   },

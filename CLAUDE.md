@@ -3,18 +3,27 @@
 你是這位學員的施工助理。這個資料夾是「數據小鎮」範本：做完之後，學員會有
 
 - **中央知識庫**：所有資料都是一張張「卡片」，存在 Supabase，自動算好向量（可以用意思搜尋）。
-- **三處存檔**：每張卡自動備份成 markdown 到學員自己的 Google 雲端硬碟「中央知識庫」資料夾；檔案（圖片、PDF、影片）放在學員自己的 Bunny.net 空間，卡片記住網址。
+- **雲端硬碟備份**：每張卡由 AI 用自己的 Google 雲端硬碟連接器（登入就好，不用金鑰）備份成 markdown 到學員的「中央知識庫」資料夾。
+- **檔案空間（選配）**：圖片、PDF、影片可以放在學員自己的 Bunny.net 空間，卡片記住網址；沒有 Bunny 也能用，之後再補。
 - **知識圖譜**：卡片之間用固定的關聯（屬於、使用、依賴、參考⋯）串起來，避免越存越亂。
 - **AI 都走同一套規矩**：Claude Code 和 Grok Bot 做事前先查知識庫，做完把結果寫回卡片、記一筆任務紀錄，並向交辦的人回報。
 - **數據小鎮網頁**：3D 小鎮，看各部門卡片數、老闆待辦、發文月曆、審批中心、回報牆。
 
 你的工作是一步一步帶學員把它建起來。學員多半不是工程師，請用白話、一次一步。
 
+## 分兩段做
+
+**第一段（第 1 到 5 部分）做完，知識庫就能用了**：Claude Code 和 Grok Bot 都連得上、能查能寫。只需要三個帳號：Supabase、OpenAI、GitHub。
+
+**第二段（第 6 到 9 部分）之後再補，順序不拘**：知識圖譜、小鎮網頁（Vercel）、社群發文（Zernio）、檔案空間（Bunny）。學員說「先這樣」就停在第一段，不要催他把第二段做完。
+
+不要因為第二段的東西還沒設好，就擋住第一段。
+
 ---
 
 ## 一定要遵守的規則
 
-1. **金鑰不上畫面、不進程式碼、不進 git。** 任何金鑰都由學員自己在終端機跑 `npm run set-secret -- <名稱>` 或 `npm run google-auth` 輸入，存在 `.secrets/`（已被 .gitignore 擋住）。你不要讀出、印出、複製 `.secrets/` 裡的內容，也不要請學員把金鑰貼到對話裡。如果學員還是貼了，提醒他那把金鑰要到原網站作廢重發。
+1. **金鑰不上畫面、不進程式碼、不進 git。** 任何金鑰都由學員自己在終端機跑 `npm run set-secret -- <名稱>` 輸入，存在 `.secrets/`（已被 .gitignore 擋住）。你不要讀出、印出、複製 `.secrets/` 裡的內容，也不要請學員把金鑰貼到對話裡。如果學員還是貼了，提醒他那把金鑰要到原網站作廢重發。
 2. **只看指紋。** 要確認某把金鑰有沒有設好，用 `npm run check-env`（只顯示有沒有）。通行碼只看 sha256 指紋。
 3. **網頁只用公開金鑰。** `.env.local` 和 Vercel 的 `VITE_` 變數只能放 Supabase 的 publishable（anon）金鑰。service role 金鑰不要出現在任何地方；Edge Function 用平台自動給的 `SUPABASE_DB_URL`。
 4. **每張新表都要開 RLS。** 不要關掉任何 RLS、不要把 knowledge schema 開放給網頁。
@@ -22,7 +31,7 @@
 6. **需要學員動手的地方就停下來。** 用下面「換你做」的格式，說清楚要去哪個網站、按什麼、做完回來說一聲。不要替學員註冊帳號、同意條款、付款、輸入密碼或驗證碼。
 7. **裝東西、改學員電腦的設定之前先問。** 例如 `npm install`、`uv tool install graphifyy`、寫入 `~/.claude/CLAUDE.md`、`claude mcp add`，都先說要做什麼、等學員說好。
 8. **不要碰別人的東西。** 只操作學員自己這個 Supabase 專案、自己的 GitHub、自己的 Vercel。
-9. **通行碼只從環境變數讀。** Claude Code、Grok Bot 的設定檔只能寫變數名稱（例如 `${KNOWLEDGE_MCP_TOKEN}`），不能寫通行碼本身。
+9. **通行碼只從環境變數讀。** Claude Code 的設定檔只能寫變數名稱（例如 `${KNOWLEDGE_MCP_TOKEN}`），不能寫通行碼本身。唯一的例外是介面版的 Grok Bot：它沒辦法讀環境變數，通行碼由學員自己貼進 Grok Bot 的 MCP 設定欄位，而且只能貼 Grok Bot 專用的那一組。
 10. **一個 AI、一台電腦，一組通行碼。** 不共用、不沿用別人的；權限給最小（一般 AI 只給 read＋write）；不用了就停用（保留紀錄，不要刪）。登記前跟學員核對指紋前 8 碼。
 
 「換你做」的格式：
@@ -76,26 +85,27 @@
 5. 驗證：請學員到 Supabase › Table Editor 看到 `knowledge` 和 `public` 底下有表；或你用 Supabase MCP（如果學員有接）跑 `select knowledge.town_stats();`。
 6. 【換你做】Supabase › Authentication › Sign In / Providers：Email 打開、**關掉「Allow new users to sign up」**（只有被加進名單的人能登入）。Authentication › Multi-Factor：打開 TOTP。
 
-## 第 3 部分：金鑰（OpenAI、Bunny、Google 雲端硬碟）
+## 第 3 部分：金鑰（只要 OpenAI）
 
-每一把都由學員自己在終端機輸入。你只負責說明去哪裡拿、然後跑 `npm run check-env` 確認。
+金鑰由學員自己在終端機輸入。你只負責說明去哪裡拿、然後跑 `npm run check-env` 確認。
 
 1. **OpenAI（卡片向量）**：【換你做】platform.openai.com › API keys 建一把新金鑰（建議設專案預算上限），然後跑 `npm run set-secret -- OPENAI_API_KEY`。
-2. **Bunny.net（檔案空間）**：【換你做】bunny.net › Storage › Add Storage Zone（名稱例如 `<名字>-town`，主區域選 Singapore），再建一個 Pull Zone 接到這個 Storage Zone。然後依序跑：
-   - `npm run set-secret -- BUNNY_STORAGE_ZONE`（Storage Zone 名稱）
-   - `npm run set-secret -- BUNNY_STORAGE_KEY`（Storage Zone › FTP & API Access 的 Password，不是帳號的 API key）
-   - `npm run set-secret -- BUNNY_STORAGE_HOST`（主區域不是德國才需要，例如 `sg.storage.bunnycdn.com`）
-   - `npm run set-secret -- BUNNY_CDN_BASE`（Pull Zone 網址，例如 `https://<名字>-town.b-cdn.net`）
-   檔名規則：`YYYY-MM-DD-名稱.副檔名`，同名不覆蓋，上傳會比對 checksum。
-3. **Google 雲端硬碟（中央知識庫資料夾）**：
-   【換你做】
-   1. console.cloud.google.com 建一個專案，啟用「Google Drive API」。
-   2. OAuth 同意畫面：選「外部」，填應用程式名稱和自己的 Email，**發布狀態改成「正式版（In production）」**（測試版的授權 7 天就會失效）。範圍只要 `drive.file`。
-   3. 憑證 › 建立 OAuth 用戶端 ID › 應用程式類型選「電腦版應用程式」› 下載 JSON。
-   4. 在終端機跑 `npm run google-auth -- <剛下載的 JSON 路徑>`，瀏覽器會打開，用要放資料的 Google 帳號同意。
-   跑完會把三個值存進 `.secrets/edge-secrets.env`。`drive.file` 範圍只能看到這個程式自己建的檔案，碰不到學員其他資料。第一次存檔時，會自動在雲端硬碟建立「中央知識庫」資料夾，底下每個部門一個子資料夾。想換資料夾名稱可以設 `GOOGLE_DRIVE_ROOT_NAME`。
-4. 跑 `npm run check-env`，OpenAI、Bunny、Google 三組都要打勾（Zernio 可以晚點）。
-5. 你跑 `npx supabase secrets set --env-file .secrets/edge-secrets.env --project-ref <Project ID>`，把金鑰送到 Supabase 的 Edge Function Secrets。畫面只會顯示名稱。
+2. 跑 `npm run check-env`，「必要」那一區要全部打勾。「之後再補」那一區是選配，沒打勾不用管。
+3. 你跑 `npx supabase secrets set --env-file .secrets/edge-secrets.env --project-ref <Project ID>`，把金鑰送到 Supabase 的 Edge Function Secrets。畫面只會顯示名稱。
+
+**Google 雲端硬碟不用金鑰。** 不用建 Google Cloud 專案，也不用下載任何 JSON；第 5 部分會請學員在 Claude 和 Grok Bot 的介面上登入 Google 就好。
+
+### 選配：Bunny.net 檔案空間（可以跳過，之後再補）
+
+只有要把圖片、PDF、影片放到自己的 CDN 才需要。沒設定時 `upload_file` 會直接說「Bunny 還沒設定」，其他功能都不受影響；檔案可以先放雲端硬碟，卡片的 `source_url` 寫檔案連結。
+
+要設定的時候：【換你做】bunny.net › Storage › Add Storage Zone（名稱例如 `<名字>-town`，主區域選 Singapore），再建一個 Pull Zone 接到這個 Storage Zone。然後依序跑：
+- `npm run set-secret -- BUNNY_STORAGE_ZONE`（Storage Zone 名稱）
+- `npm run set-secret -- BUNNY_STORAGE_KEY`（Storage Zone › FTP & API Access 的 Password，不是帳號的 API key）
+- `npm run set-secret -- BUNNY_STORAGE_HOST`（主區域不是德國才需要，例如 `sg.storage.bunnycdn.com`）
+- `npm run set-secret -- BUNNY_CDN_BASE`（Pull Zone 網址，例如 `https://<名字>-town.b-cdn.net`）
+
+再送一次 secrets（上面第 3 步的指令）。檔名規則：`YYYY-MM-DD-名稱.副檔名`，同名不覆蓋，上傳會比對 checksum。
 
 ## 第 4 部分：部署、啟動中央知識庫、接上 Claude Code
 
@@ -137,11 +147,10 @@
    加好之後請學員重開 Claude Code，再回到這個資料夾說「繼續」。
 8. 試跑（重開後）：
    - `town_stats`：要看到 4 個部門（總務、行銷、課程、客服）。
-   - `register_resource` 建一張 `log:setup-part4`（部門 general），內容寫「中央知識庫啟動」。回覆裡要看到「向量：已算 N 段」和「雲端硬碟：已備份到「中央知識庫」資料夾」。
-   - 【換你做】請學員打開自己的 Google 雲端硬碟，確認有「中央知識庫/總務（general）/log__setup-part4.md」。
-   - `upload_file` 傳一個小文字檔（`source_url` 或 base64 都可以），回覆要有 Bunny 網址；請學員點網址確認打得開。
-   - `archive_status` 看三處存檔的總覽。
-   如果雲端硬碟沒存成功，先看 `archive_status` 的 `drive_error`；常見原因是 Google 還在「測試版」或範圍不對。
+   - `register_resource` 建一張 `log:setup-part4`（部門 general），內容寫「中央知識庫啟動」。回覆裡要看到「向量：已算 N 段」。
+   - 回覆裡的「雲端硬碟：還沒備份」是正常的，第 5 部分接好雲端硬碟連接器就會補上，現在不用處理。
+   - `search_resources` 找得到剛剛那張卡。
+   - 有設定 Bunny 才做：`upload_file` 傳一個小文字檔，回覆要有 Bunny 網址；請學員點網址確認打得開。
 
 **從這裡開始，中央知識庫正式啟動。之後所有工作都要照第 5 部分的規矩。**
 
@@ -152,7 +161,8 @@
 1. **先查**：動手前用 `search_resources` 或 `semantic_search` 查相關卡片，用 `get_graph` 看它跟哪些卡有關。
 2. **看懂再做**：照查到的 SOP 和決定做；查不到就說查不到，不要自己編。
 3. **寫回＋回報**：
-   - 產出（文件、SOP、決定、檔案）用 `register_resource` 寫成卡片，帶上 `relations` 接到相關的卡（至少一條）。檔案先 `upload_file` 放 Bunny。
+   - 產出（文件、SOP、決定、檔案）用 `register_resource` 寫成卡片，帶上 `relations` 接到相關的卡（至少一條）。有設定 Bunny 的話，檔案先 `upload_file` 放 Bunny。
+   - 寫卡的回覆如果說「雲端硬碟：還沒備份」，就用 `drive_backup_pending` 拿內容，用自己的 Google 雲端硬碟連接器存好，再呼叫 `drive_backup_done`。沒有雲端硬碟連接器就跟交辦的人說，不要當作備份過。
    - 用 `log_task` 記一筆：誰交辦（assigned_by）、結果、狀態（done／partial／blocked／failed）、沒做完的（not_done）、相關卡片。
    - **在對話裡跟交辦的人回報**。只寫回知識庫不算回報完成。
 4. **只寫確認過的事**：推測或還沒查證的，卡片 `status` 設 `unverified`；過時的設 `outdated`，不要刪卡。
@@ -171,18 +181,47 @@
 2. 學員說好再寫入，而且是**加在後面**，不要蓋掉原本的內容。
 3. 把這份規矩也存成知識庫卡片：`register_resource` slug `sop:all-ai-kb-first-report-up`，部門 general。
 
+### 接上 Google 雲端硬碟（登入就好，不用金鑰）
+
+卡片的備份不是伺服器在存，是 AI 用自己的 Google 雲端硬碟連接器存。所以只要讓 Claude Code（和 Grok Bot）登入 Google 就好。
+
+1. 【換你做】到 claude.ai › 設定 › 連接器，找到 Google Drive，按連接、用要放資料的 Google 帳號登入。Claude Code 要用同一個 claude.ai 帳號登入才看得到這個連接器；接好後重開 Claude Code。
+2. 重開後，確認你的工具清單裡有 Google 雲端硬碟的工具（能建資料夾、建檔案）。沒有就照實跟學員說，先跳過這一段，知識庫照樣能用，卡片會留在「待備份」。
+3. 補備份：`drive_backup_pending` → 在學員的雲端硬碟建「中央知識庫」資料夾，底下每個部門一個子資料夾（名稱照回傳的 `folder`），把每張卡的 `markdown` 存成 `filename` → `drive_backup_done` 回報檔案 ID。`drive_file_id` 有值的是之前存過的，更新那個檔，不要另存新檔。
+4. 【換你做】請學員打開自己的 Google 雲端硬碟，確認有「中央知識庫/總務（general）/log__setup-part4.md」。
+5. 之後每次寫卡，照回覆的指示順手備份；每次收工前跑一次 `drive_backup_pending`，確認 `remaining` 是 0。
+
+這個做法的限制要跟學員講清楚：備份是 AI 工作時順手做的，不是伺服器每 10 分鐘自動做。AI 沒在工作的期間，新卡不會自己備份到雲端硬碟（卡片本身都在 Supabase，不會掉）。
+
 ### 接上 Grok Bot
 
-1. 通行碼二選一：
-   - 在 Grok Bot 跑的那台電腦或伺服器上跑 `npm run make-token -- grok-bot-<電腦> --copy`（複製到剪貼簿，直接貼到 Grok 的環境變數 `KB_TOKEN`），再把指紋登記：管理後台「通行碼 › 發新通行碼」，權限勾 read＋write。
-   - 或讓 Grok 那邊的人用管理後台的「幫 AI 申請通行碼」，老闆在「申請審核」核准。
-   管理後台要第 7 部分做完才能用；在那之前用第 4 部分的 SQL 方式登記（`role` 用 `agent`，`scopes` 用 `{read,write}`）。
-2. 照 `templates/GROK_KNOWLEDGE_GUIDE.md` 設定 Grok 的 MCP 連線和指示。Grok 那份指示和 Claude 的規矩是同一套。
-3. 測試：請學員叫 Grok 查一張卡、寫一張 `note:grok-hello`、記一筆 `log_task`，然後你用 `search_resources` 確認看得到（關聯留到第 6 部分建好實體卡再接）。
+學員的 Grok Bot 是「在介面上填網址和通行碼」的那種，就照這裡做。自己寫程式呼叫 xAI API 的，看 `templates/GROK_KNOWLEDGE_GUIDE.md` 的進階段落。
+
+1. 【換你做】在這個資料夾的終端機跑 `npm run make-token -- grok-bot-<電腦> --copy`。通行碼會直接進剪貼簿，畫面只印指紋。名稱一定要用 `grok` 開頭，寫入紀錄才會自動標成 Grok Bot。
+2. 跟學員核對指紋前 8 碼，然後你用 `register_token` 登記：`name` 填剛剛的名稱、`fingerprint` 填指紋。不用寫 SQL，也不用等管理後台。預設給 read＋write，不能給 admin。
+3. 【換你做】打開 Grok Bot 的 MCP 設定（新增 MCP 伺服器／連接器），填四格：
+
+   | 欄位 | 填入 |
+   |---|---|
+   | 名稱 | `knowledge` |
+   | 網址 | `https://<Project ID>.supabase.co/functions/v1/knowledge-mcp` |
+   | 傳輸方式 | Streamable HTTP |
+   | 驗證（Authorization） | `Bearer ` 加上剛剛複製的通行碼（Bearer 後面有一個空格） |
+
+   通行碼只貼在這一格，不要貼進對話。介面有地方加自訂標頭的話，再加一個 `X-KB-Client: grok`；沒有就不用管。
+4. 【換你做】把 `templates/GROK_KNOWLEDGE_GUIDE.md` 第 3 段的系統指示貼進 Grok Bot 的指示欄。
+5. 測試：請學員在 Grok Bot 開新對話，叫它查一張卡、寫一張 `note:grok-hello`、記一筆 `log_task`。然後你用 `search_resources` 確認看得到（關聯留到第 6 部分建好實體卡再接）。
+6. Grok Bot 有 Google 雲端硬碟連接器的話，它寫的卡也照上面的做法自己備份；沒有的話，由 Claude Code 在收工前用 `drive_backup_pending` 一起補。
+
+連不上先看 `docs/troubleshooting.md` 的 Grok Bot 那幾列。
 
 **權限原則**：一般 AI 只給 read＋write。write 可以寫卡片、存草稿、提待辦，**不能核准、不能發送**。admin 只給學員本人的 Claude Code。限閱卡只有 admin 能讀、能改。
 
 **新工具要開新對話**：在管理後台改了權限、勾了外部整合之後，AI 要開一個新對話（或重開）才看得到新的工具。
+
+**做到這裡，第一段完成：知識庫可以用了。** 跟學員回報，問他要繼續第二段，還是先用一陣子。
+
+---
 
 ## 第 6 部分：知識圖譜
 
@@ -265,7 +304,7 @@ graphify 會把一個資料夾畫成互動式知識圖譜（`graph.html`），�
 
 ## 第 9 部分：收尾
 
-1. `npm run check-env` 全部打勾（Zernio 如果還沒做可以例外）。
+1. `npm run check-env`「必要」那一區全部打勾；「之後再補」那一區照學員實際有做的為準。
 2. `graph_health`：沒有孤兒卡。
 3. 寫一張 `document:data-town-setup` 卡片，整理：網址（小鎮、知識庫）、哪些 AI 有通行碼、每週要做的事。接到 `project:data-town`。
 4. `log_task` 記一筆「數據小鎮建置完成」，然後跟學員回報：做好了什麼、還有什麼沒做（例如 Zernio 還在試跑）。
@@ -290,6 +329,8 @@ graphify 會把一個資料夾畫成互動式知識圖譜（`graph.html`），�
 5. 照第 4 部分第 6、7 步，把 Claude Code 的通行碼改成從環境變數讀：先 `claude mcp remove knowledge-mcp --scope user`，再重新加。舊設定檔裡有通行碼明文，換好之後建議在管理後台停用舊的那組、發一組新的。
 6. 管理後台「外部整合」：會改東西的工具現在預設關閉。檢查每個整合，只有真的需要、而且不會繞過核准的才打開。
 7. 新版管理後台多了服務目錄和「登入授權」：Notion、Linear、Figma 這類要帳號登入的服務，現在也能接（第 7 部分「外部整合」）。
+8. Google 雲端硬碟：之前已經用 `npm run google-auth` 設好金鑰的，什麼都不用改，伺服器照舊每 10 分鐘自動備份。新裝的學員不用設金鑰，改由 AI 的雲端硬碟連接器備份（第 5 部分）。
+9. 重新部署後多三個工具：`drive_backup_pending`、`drive_backup_done`、`register_token`（只有老闆本人的 Claude Code 能用）。AI 要開新對話才看得到。
 
 ## 出問題時
 
