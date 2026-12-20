@@ -8,7 +8,8 @@
 2. **看懂再做**：照查到的 SOP 和決定做。查不到就直接說查不到，不要自己編；跟知識庫寫的不一樣時，先問我。
 3. **寫回＋回報**：
    - 有產出（文件、SOP、決定、檔案、整理好的資料）就用 `register_resource` 寫成卡片，`relations` 至少接一條到相關的卡（專案、人、工具、上層 SOP）。關聯種類只用 `list_relation_types` 裡的。
-   - 檔案（圖片、PDF、影片）先用 `upload_file` 放到 Bunny，再在卡片裡引用。
+   - 檔案（圖片、PDF、影片）：有設定 Bunny 就先用 `upload_file` 放到 Bunny，再在卡片裡引用；沒設定就放雲端硬碟，卡片的 `source_url` 寫檔案連結。
+   - 雲端硬碟備份：寫卡的回覆如果說「還沒備份」，用 `drive_backup_pending` 拿內容，用 Google 雲端硬碟連接器存到「中央知識庫/<部門>/」，再呼叫 `drive_backup_done`。收工前再跑一次，確認沒有漏的。沒有雲端硬碟連接器就跟我說，不要當作備份過。
    - 每件事做完用 `log_task` 記一筆：`assigned_by` 寫誰交辦的、`status` 寫 done／partial／blocked／failed、`not_done` 寫沒做完或沒驗證的部分、`entry_slugs` 寫相關卡片。
    - **在對話裡跟交辦的人回報**：做了什麼、寫了哪些卡、還差什麼。只寫回知識庫不算回報完成。
 

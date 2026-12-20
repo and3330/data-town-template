@@ -29,6 +29,15 @@
 - 測試用模擬的授權伺服器跑完整流程（登記、導回、換權杖、讀工具、過期換新、權杖不外流）；畫面用範例資料在瀏覽器看過。
 - 還沒用真的 Notion、Linear 等服務跑過；各服務的 MCP 網址以對方文件為準。
 
+## 2026-12-20 兩段式安裝、Grok Bot 介面版、雲端硬碟改用連接器
+
+- 安裝分兩段：第一段只要 Supabase、OpenAI、GitHub，做完 Claude Code 和 Grok Bot 就能連；Bunny 改成選配。
+- Google 雲端硬碟不再要學員建 Google Cloud 金鑰：伺服器沒有 Google 金鑰時，改由 AI 用自己的雲端硬碟連接器備份（新工具 `drive_backup_pending`、`drive_backup_done`）。已經設好金鑰的照舊由伺服器自動備份。
+- 新工具 `register_token`：老闆本人的 Claude Code 直接登記 Grok Bot 的指紋，只能給 read／write。
+- 介面版 Grok Bot 帶不了 `X-KB-Client` 時，通行碼名稱 `grok` 開頭就記成 grok。
+- 測試：新增一組「只裝知識庫」的自動測試（沒有 Google 金鑰、沒有 Bunny），由 GitHub Actions 跑。
+- 還沒實際跑過：真的用 Claude 的 Google 雲端硬碟連接器存檔、真的在 Grok Bot 介面填設定。各家介面的欄位名稱可能略有不同。
+
 ## 還沒實際跑過（要等學員照 CLAUDE.md 做的時候才會知道）
 
 - 真的建一個 Supabase 專案跑 `db push`、部署 Edge Function（本機沒有 Deno，Edge Function 只做了 TypeScript 檢查，沒有用 Deno 編譯）。

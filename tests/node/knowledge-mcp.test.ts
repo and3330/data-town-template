@@ -1,4 +1,5 @@
 // 中央知識庫 MCP：通行碼、權限、寫卡→向量→雲端硬碟、知識圖譜、回報、Bunny 上傳、外部 MCP 閘道。
+// 最後一組：只裝知識庫（沒有 Google 金鑰、沒有 Bunny）也能用，雲端硬碟交給 AI 的連接器備份，老闆的 Claude Code 登記 Grok Bot 通行碼。
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createKnowledgeMcp, gatewayToolKind } from "../../supabase/functions/knowledge-mcp/mcp.ts";
@@ -280,5 +281,122 @@ describe("knowledge-mcp", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
     assert.ok(!all.some((c: { slug: string }) => c.slug === "note:salary"));
     const sop = all.find((c: { slug: string }) => c.slug === "sop:refund-flow");
     assert.deepEqual(sop.relations, [{ type: "part_of", to: "project:customer-care" }]);
+  });
+});
+
+describe("只裝知識庫：沒有 Google 金鑰、沒有 Bunny", { skip: !hasPg() && "沒有本機 Postgres" }, () => {
+  const DB2 = "town_node_mcp_lite";
+  // deno-lint-ignore no-explicit-any
+  let sql: any;
+  let world: ReturnType<typeof fakeWorld>;
+  let handle: (r: Request) => Promise<Response>;
+  const OWNER = "owner-token-ffffffffffffffffffffff";
+  const GROK = "grok-token-gggggggggggggggggggggg";
+  const ADMIN_AGENT = "admin-agent-token-hhhhhhhhhhhhhhh";
+  let id = 5000;
+  const post = async (token: string, method: string, params: unknown, headers: Record<string, string> = {}) => {
+    const res = await handle(new Request(URL_, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}`, ...headers },
+      body: JSON.stringify({ jsonrpc: "2.0", id: id++, method, params }) }));
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  const call = async (token: string, name: string, args: unknown = {}, headers: Record<string, string> = {}) => {
+    const res = (await post(token, "tools/call", { name, arguments: args }, headers)).body.result;
+    return { isError: res.isError === true, text: res.content[0].text as string, data: res.isError ? null : JSON.parse(res.content[0].text) };
+  };
+  const state = async (slug: string) =>
+    (await sql`select a.needs_drive, a.drive_file_id from knowledge.archive_state a join knowledge.entries e on e.id = a.entry_id where e.slug = ${slug}`)[0];
+
+  before(async () => {
+    sql = await freshDb(DB2);
+    world = fakeWorld();
+    handle = createKnowledgeMcp({ sql, archive: { openaiKey: "sk-test", drive: null, fetchFn: world.fetchFn }, bunny: null, fetchFn: world.fetchFn });
+    await sql`insert into knowledge.agent_tokens (agent_name, token_sha256, role, scopes)
+              values ('cc-office', ${await sha256(OWNER)}, 'owner', '{read,write,admin}'),
+                     ('helper', ${await sha256(ADMIN_AGENT)}, 'agent', '{read,write,admin}')`;
+  });
+  after(async () => { await sql?.end(); dropDb(DB2); });
+
+  it("寫卡照常算向量；雲端硬碟不是錯誤，而是請 AI 用連接器備份", async () => {
+    const r = await call(OWNER, "register_resource", { slug: "note:lite-hello", title: "第一張卡", content: "只裝了知識庫" });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.data.向量, /已算/);
+    assert.match(r.data.雲端硬碟, /還沒備份（1 張）/);
+    assert.match(r.data.雲端硬碟, /drive_backup_pending/);
+    assert.ok(!world.calls.some((c) => c.url.includes("googleapis.com")), "沒有金鑰就不該連 Google");
+  });
+
+  it("drive_backup_pending 給內容和位置；drive_backup_done 回報後就不再列出", async () => {
+    const p = await call(OWNER, "drive_backup_pending");
+    assert.equal(p.data.root_folder, "中央知識庫");
+    assert.equal(p.data.cards.length, 1);
+    const card = p.data.cards[0];
+    assert.deepEqual([card.slug, card.folder, card.filename, card.drive_file_id], ["note:lite-hello", "總務（general）", "note__lite-hello.md", null]);
+    assert.match(card.markdown, /^# 第一張卡/);
+
+    const bad = await call(OWNER, "drive_backup_done", { saved: [{ slug: card.slug, drive_file_id: "https://drive.google.com/file/d/abc", version: card.version }] });
+    assert.ok(bad.isError && /檔案 ID/.test(bad.text), "網址不能當檔案 ID");
+    const stale = await call(OWNER, "drive_backup_done", { saved: [{ slug: card.slug, drive_file_id: "1AbCdEfGhIjKlMnOp", version: "2000-01-01|2000-01-01" }] });
+    assert.deepEqual(stale.data.期間又被改過要重存, ["note:lite-hello"]);
+    assert.equal((await state("note:lite-hello")).needs_drive, true);
+
+    const ok = await call(OWNER, "drive_backup_done", { saved: [{ slug: card.slug, drive_file_id: "1AbCdEfGhIjKlMnOp", version: card.version }] });
+    assert.deepEqual(ok.data.已備份, ["note:lite-hello"]);
+    assert.equal(ok.data.remaining, 0);
+    assert.deepEqual({ ...(await state("note:lite-hello")) }, { needs_drive: false, drive_file_id: "1AbCdEfGhIjKlMnOp" });
+    assert.equal((await call(OWNER, "drive_backup_pending")).data.cards.length, 0);
+  });
+
+  it("卡片改了會再列出來，並帶著原本的檔案 ID（更新同一個檔）；改成限閱就請 AI 丟垃圾桶", async () => {
+    await call(OWNER, "register_resource", { slug: "note:lite-hello", title: "第一張卡", content: "改過了" });
+    const p = await call(OWNER, "drive_backup_pending");
+    assert.equal(p.data.cards[0].drive_file_id, "1AbCdEfGhIjKlMnOp");
+    assert.match(p.data.cards[0].markdown, /改過了/);
+
+    await call(OWNER, "register_resource", { slug: "note:lite-hello", title: "第一張卡", content: "機密", sensitivity: "restricted" });
+    const q = await call(OWNER, "drive_backup_pending");
+    assert.equal(q.data.cards.length, 0, "限閱卡不備份");
+    assert.deepEqual(q.data.to_trash, ["1AbCdEfGhIjKlMnOp"]);
+    const d = await call(OWNER, "drive_backup_done", { trashed: ["1AbCdEfGhIjKlMnOp"] });
+    assert.equal(d.data.垃圾桶已清, 1);
+    assert.equal((await call(OWNER, "drive_backup_pending")).data.to_trash.length, 0);
+  });
+
+  it("沒有 Bunny：upload_file 直接說還沒設定，其他工具不受影響", async () => {
+    const up = await call(OWNER, "upload_file", { folder: "uploads", filename: "2026-12-20-a.txt", content_base64: "aGk=" });
+    assert.ok(up.isError && /Bunny 還沒設定/.test(up.text));
+    assert.equal((await call(OWNER, "search_resources", { query: "第一張" })).isError, false);
+  });
+
+  it("register_token：老闆的 Claude Code 登記 Grok Bot 的指紋，只能給 read／write", async () => {
+    const fp = await sha256(GROK);
+    const names = (await post(ADMIN_AGENT, "tools/list", {})).body.result.tools.map((t: { name: string }) => t.name);
+    assert.ok(names.includes("register_token"));
+    const notOwner = await call(ADMIN_AGENT, "register_token", { name: "grok-bot-office", fingerprint: fp });
+    assert.ok(notOwner.isError && /owner/.test(notOwner.text), "不是老闆本人的通行碼不能登記");
+    const admin = await call(OWNER, "register_token", { name: "grok-bot-office", fingerprint: fp, scopes: ["read", "admin"] });
+    assert.ok(admin.isError && /admin/.test(admin.text), "不能發 admin");
+    const raw = await call(OWNER, "register_token", { name: "grok-bot-office", fingerprint: GROK });
+    assert.ok(raw.isError && /指紋/.test(raw.text), "不收通行碼本身");
+
+    const ok = await call(OWNER, "register_token", { name: "grok-bot-office", fingerprint: fp });
+    assert.equal(ok.isError, false, ok.text);
+    assert.deepEqual(ok.data.scopes, ["read", "write"]);
+    const [t] = await sql`select role, scopes from knowledge.agent_tokens where token_sha256 = ${fp}`;
+    assert.deepEqual({ ...t }, { role: "agent", scopes: ["read", "write"] });
+    const [a] = await sql`select actor, action, target from knowledge.admin_audit order by id desc limit 1`;
+    assert.deepEqual({ ...a }, { actor: "mcp:cc-office", action: "token.issue", target: "grok-bot-office" });
+    const dup = await call(OWNER, "register_token", { name: "grok-bot-2", fingerprint: fp });
+    assert.ok(dup.isError && /已經登記/.test(dup.text));
+
+    const grokTools = (await post(GROK, "tools/list", {})).body.result.tools.map((x: { name: string }) => x.name);
+    assert.ok(grokTools.includes("register_resource") && grokTools.includes("drive_backup_pending"));
+    assert.ok(!grokTools.includes("register_token") && !grokTools.includes("archive_now"));
+  });
+
+  it("介面版 Grok Bot 帶不了 X-KB-Client：通行碼名稱 grok 開頭就記成 grok", async () => {
+    const r = await call(GROK, "log_task", { task: "Grok Bot 接上知識庫", result: "ok" }, { "user-agent": "python-httpx/0.27" });
+    assert.equal(r.isError, false, r.text);
+    const [t] = await sql`select agent, client from knowledge.task_log where id = ${r.data.id}`;
+    assert.deepEqual({ ...t }, { agent: "grok-bot-office", client: "grok" });
   });
 });

@@ -1,6 +1,8 @@
 // 存檔流程（knowledge-mcp 寫完卡片會立刻跑一次，archive-worker 每 10 分鐘補跑）：
 //   1. 卡片片段算向量 → knowledge.rag_chunks.embedding
 //   2. 卡片寫成 markdown → Google 雲端硬碟「中央知識庫/<部門>/」
+//      伺服器有 Google 金鑰（舊版做法）就在這裡自動存；沒有就留給 AI 用自己的雲端硬碟連接器存
+//      （knowledge-mcp 的 drive_backup_pending／drive_backup_done）。
 // Bunny 是在上傳檔案的當下就存好（見 knowledge-mcp 的 upload_file），這裡不用再處理。
 import type { Drive } from "./gdrive.ts";
 import { EMBED_MODEL, embedTexts, toVectorLiteral } from "./embed.ts";
@@ -12,6 +14,7 @@ export interface ArchiveDeps { openaiKey: string; drive: Drive | null; fetchFn?:
 export interface ArchiveResult {
   embedded: number; embed_pending: number; embed_error?: string;
   drive_saved: number; drive_pending: number; drive_error?: string;
+  drive_by_ai?: boolean; // 伺服器沒有 Google 金鑰：備份交給 AI 的雲端硬碟連接器
 }
 
 const BATCH = 64;
@@ -39,6 +42,23 @@ export function cardMarkdown(e: Record<string, unknown>): string {
 }
 
 export const driveFileName = (slug: string) => `${slug.replace(/:/g, "__")}.md`;
+export const DRIVE_ROOT_NAME = "中央知識庫";
+export const driveFolderName = (e: Record<string, unknown>) => `${e.department_name}（${e.department}）`;
+
+// 一張卡的關聯（雙向），寫進備份的「關聯」段落。限閱卡不會出現。
+export async function cardRelations(sql: Sql, slug: string) {
+  return await sql`
+    select t.name_zh, r.to_slug as slug, x.title from knowledge.relations r
+      join knowledge.relation_types t on t.code = r.rel_type
+      join knowledge.entries x on x.slug = r.to_slug and x.sensitivity = 'normal'
+     where r.from_slug = ${slug}
+    union all
+    select t.inverse_zh, r.from_slug, x.title from knowledge.relations r
+      join knowledge.relation_types t on t.code = r.rel_type
+      join knowledge.entries x on x.slug = r.from_slug and x.sensitivity = 'normal'
+     where r.to_slug = ${slug}
+    order by 1, 2`;
+}
 
 export async function runArchive(sql: Sql, deps: ArchiveDeps, opts: { slugs?: string[]; limit?: number } = {}): Promise<ArchiveResult> {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
@@ -66,7 +86,7 @@ export async function runArchive(sql: Sql, deps: ArchiveDeps, opts: { slugs?: st
 
   // 2. Google 雲端硬碟
   if (!deps.drive) {
-    result.drive_error = "Google 雲端硬碟還沒設定（GOOGLE_CLIENT_ID／GOOGLE_CLIENT_SECRET／GOOGLE_REFRESH_TOKEN）";
+    result.drive_by_ai = true; // 不是錯誤：等 AI 用自己的雲端硬碟連接器來存
   } else {
     try {
       const drive = deps.drive;
@@ -104,22 +124,12 @@ export async function runArchive(sql: Sql, deps: ArchiveDeps, opts: { slugs?: st
         try {
           let folderId = folders[e.department];
           if (!folderId) {
-            folderId = await drive.ensureFolder(`${e.department_name}（${e.department}）`, rootId);
+            folderId = await drive.ensureFolder(driveFolderName(e), rootId);
             folders[e.department] = folderId;
             await sql`insert into knowledge.settings (key, value) values ('drive_department_folders', ${sql.json(folders)})
                       on conflict (key) do update set value = excluded.value, updated_at = now()`;
           }
-          e.relations = await sql`
-            select t.name_zh, r.to_slug as slug, x.title from knowledge.relations r
-              join knowledge.relation_types t on t.code = r.rel_type
-              join knowledge.entries x on x.slug = r.to_slug and x.sensitivity = 'normal'
-             where r.from_slug = ${e.slug}
-            union all
-            select t.inverse_zh, r.from_slug, x.title from knowledge.relations r
-              join knowledge.relation_types t on t.code = r.rel_type
-              join knowledge.entries x on x.slug = r.from_slug and x.sensitivity = 'normal'
-             where r.to_slug = ${e.slug}
-            order by 1, 2`;
+          e.relations = await cardRelations(sql, e.slug);
           const fileId = await drive.upsertMarkdown(driveFileName(e.slug), folderId, cardMarkdown(e), e.drive_file_id ?? null);
           // 只有在卡片和關聯都沒有再被改過的情況下才標記完成
           await sql`update knowledge.archive_state a set needs_drive = false, drive_file_id = ${fileId},

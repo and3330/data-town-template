@@ -1,7 +1,7 @@
 // 中央知識庫 MCP（Streamable HTTP，JSON 回應）
 // Claude Code、Grok Bot 這類 AI 用「Authorization: Bearer <通行碼>」連進來；資料庫只存通行碼的 sha256 指紋。
 // 工具權限：read 查詢、write 寫入（不能核准或發送）、admin 管理。tools/list 只列出這組通行碼能用的工具。
-import { runArchive, type ArchiveDeps, type ArchiveResult } from "../_shared/archive.ts";
+import { cardMarkdown, cardRelations, DRIVE_ROOT_NAME, driveFileName, driveFolderName, runArchive, type ArchiveDeps, type ArchiveResult } from "../_shared/archive.ts";
 import type { Bunny } from "../_shared/bunny.ts";
 import { embedTexts, toVectorLiteral } from "../_shared/embed.ts";
 import { createMcpClient } from "../_shared/mcpclient.ts";
@@ -35,6 +35,8 @@ function clientOf(req: Request, agentName: string): string {
   const ua = (req.headers.get("user-agent") ?? "").toLowerCase();
   if (ua.includes("claude")) return "Claude Code";
   if (ua.includes("grok") || ua.includes("xai")) return "Grok Bot";
+  // 介面只有一格驗證、帶不了標頭的 Grok Bot：通行碼名稱是 grok 開頭就記成 grok
+  if (/^grok/i.test(agentName)) return "grok";
   return agentName;
 }
 
@@ -71,6 +73,9 @@ async function linkCards(c: Ctx, from: string, to: string, type: string, note: s
   return r.created;
 }
 
+const DRIVE_BY_AI_HINT = "用 drive_backup_pending 拿內容，用你自己的 Google 雲端硬碟連接器存好，再呼叫 drive_backup_done。你沒有雲端硬碟連接器的話，跟交辦的人說一聲就好，不用硬做。";
+const DRIVE_FILE_ID = "^[A-Za-z0-9_-]{10,200}$";
+
 async function archiveSoon(c: Ctx, slugs: string[]): Promise<ArchiveResult | { note: string }> {
   const timeout = c.deps.archiveTimeoutMs ?? 12_000;
   const t = new Promise<{ note: string }>((r) => setTimeout(() => r({ note: "存檔還在跑，archive-worker 會在 10 分鐘內補完" }), timeout));
@@ -82,7 +87,9 @@ function archiveSummary(r: ArchiveResult | { note: string }): Obj {
   if ("note" in r) return { 存檔: r.note };
   return {
     向量: r.embed_error ? `稍後補算（${r.embed_error}）` : `已算 ${r.embedded} 段`,
-    雲端硬碟: r.drive_error ? `稍後補存（${r.drive_error}）` : (r.drive_saved ? "已備份到「中央知識庫」資料夾" : "沒有要更新的"),
+    雲端硬碟: r.drive_by_ai
+      ? (r.drive_pending ? `還沒備份（${r.drive_pending} 張）：${DRIVE_BY_AI_HINT}` : "沒有要更新的")
+      : r.drive_error ? `稍後補存（${r.drive_error}）` : (r.drive_saved ? "已備份到「中央知識庫」資料夾" : "沒有要更新的"),
   };
 }
 
@@ -207,7 +214,7 @@ const TOOLS: Tool[] = [
   // ---------- write ----------
   {
     name: "register_resource", scope: "write",
-    description: "新增或更新一張知識卡（同 slug 就覆蓋）。寫入後會自動：算向量（語意搜尋用）、備份成 markdown 到 Google 雲端硬碟「中央知識庫/<部門>/」。不要寫金鑰、通行碼、密碼或客戶個資。",
+    description: "新增或更新一張知識卡（同 slug 就覆蓋）。寫入後會自動算向量（語意搜尋用）。雲端硬碟備份：回覆的「雲端硬碟」如果說還沒備份，就照它說的用 drive_backup_pending 和你的雲端硬碟連接器存到「中央知識庫/<部門>/」。不要寫金鑰、通行碼、密碼或客戶個資。",
     inputSchema: obj({
       slug: str(140, { pattern: SLUG, description: "種類:名稱，例如 sop:refund-flow、log:setup-part3" }),
       title: str(300, { minLength: 1 }), kind: str(20, { description: "doc／sop／note／log／file…，不填就用 slug 冒號前面那段" }),
@@ -391,10 +398,89 @@ const TOOLS: Tool[] = [
       return { id: r.id };
     },
   },
+  {
+    name: "drive_backup_pending", scope: "write",
+    description: "列出還沒備份到 Google 雲端硬碟的卡片（已經寫好的 markdown）。用你自己的 Google 雲端硬碟連接器，把每張存到「中央知識庫/<folder>/<filename>」（資料夾沒有就建；drive_file_id 有值就更新那個檔，不要另存新檔），存完呼叫 drive_backup_done。to_trash 是限閱或已刪除卡片的舊備份，請丟進垃圾桶。",
+    inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 10 } }),
+    run: async (a, c) => {
+      if (c.deps.archive.drive) return { note: "這個知識庫由伺服器自動備份到雲端硬碟，不用手動存。" };
+      const limit = Math.min(Math.max(Math.trunc(Number(a.limit ?? 3)) || 3, 1), 10);
+      const rows = await c.sql`
+        select e.*, e.updated_at::text as updated_at_raw, a.updated_at::text as state_raw, d.name_zh as department_name, a.drive_file_id
+          from knowledge.archive_state a
+          join knowledge.entries e on e.id = a.entry_id join knowledge.departments d on d.code = e.department
+         where a.needs_drive and e.sensitivity = 'normal' order by a.updated_at limit ${limit}`;
+      const cards = [];
+      for (const e of rows) {
+        e.relations = await cardRelations(c.sql, e.slug);
+        cards.push({ slug: e.slug, folder: driveFolderName(e), filename: driveFileName(e.slug), drive_file_id: e.drive_file_id ?? null,
+          version: `${e.updated_at_raw}|${e.state_raw}`, markdown: cardMarkdown(e) });
+      }
+      const trash = await c.sql`select drive_file_id from knowledge.drive_trash order by created_at limit 50`;
+      const [p] = await c.sql`select count(*)::int as n from knowledge.archive_state a join knowledge.entries e on e.id = a.entry_id where a.needs_drive and e.sensitivity = 'normal'`;
+      return { root_folder: DRIVE_ROOT_NAME, cards, to_trash: trash.map((t: Obj) => t.drive_file_id), remaining: Math.max(p.n - cards.length, 0) };
+    },
+  },
+  {
+    name: "drive_backup_done", scope: "write",
+    description: "回報雲端硬碟備份結果：saved 是存好的卡（slug、存好後的檔案 ID、drive_backup_pending 給的 version），trashed 是已丟進垃圾桶的檔案 ID。卡片在你存檔的期間又被改過的話會留在待備份，下次再存。",
+    inputSchema: obj({
+      saved: { type: "array", maxItems: 20, items: obj({ slug: str(140, { pattern: SLUG }), drive_file_id: str(200, { pattern: DRIVE_FILE_ID, description: "Google 雲端硬碟的檔案 ID（不是網址）" }), version: str(120) }, ["slug", "drive_file_id", "version"]) },
+      trashed: { type: "array", maxItems: 50, items: str(200, { pattern: DRIVE_FILE_ID }) },
+    }),
+    run: async (a, c) => {
+      if (c.deps.archive.drive) throw new HttpError(400, "這個知識庫由伺服器自動備份到雲端硬碟，不用回報。");
+      const done: string[] = [], stale: string[] = [];
+      const fileId = new RegExp(DRIVE_FILE_ID);
+      const saved = (Array.isArray(a.saved) ? a.saved : []).slice(0, 20) as Obj[];
+      const trashed = (Array.isArray(a.trashed) ? a.trashed : []).slice(0, 50).map(String);
+      for (const id of [...saved.map((s) => String(isObj(s) ? s.drive_file_id : "")), ...trashed]) {
+        if (!fileId.test(id)) throw new HttpError(400, "drive_file_id 要填 Google 雲端硬碟的檔案 ID（一串英數字），不是網址或檔名");
+      }
+      for (const s of saved) {
+        const [cardVer, stateVer] = String(s.version).split("|");
+        const r = await c.sql`update knowledge.archive_state a set needs_drive = false, drive_file_id = ${String(s.drive_file_id)},
+                                drive_synced_at = now(), drive_error = null, attempts = 0
+                               from knowledge.entries e
+                              where e.id = a.entry_id and e.slug = ${String(s.slug)} and e.sensitivity = 'normal'
+                                and e.updated_at::text = ${cardVer ?? ""} and a.updated_at::text = ${stateVer ?? ""}`;
+        if (r.count) { done.push(String(s.slug)); await recordWrite(c, "drive_backup_done", "archive_state", String(s.slug)); }
+        else stale.push(String(s.slug));
+      }
+      const t = trashed.length ? await c.sql`delete from knowledge.drive_trash where drive_file_id = any(${trashed})` : { count: 0 };
+      const [p] = await c.sql`select count(*)::int as n from knowledge.archive_state a join knowledge.entries e on e.id = a.entry_id where a.needs_drive and e.sensitivity = 'normal'`;
+      return { 已備份: done, 期間又被改過要重存: stale, 垃圾桶已清: t.count, remaining: p.n };
+    },
+  },
   // ---------- admin ----------
   {
+    name: "register_token", scope: "admin",
+    description: "登記一組新的 AI 通行碼（例如 Grok Bot）。只收指紋（npm run make-token 印出的 64 個字），不收通行碼本身；只能給 read 或 read＋write，不能給 admin。只有老闆本人的通行碼（owner）能用。",
+    inputSchema: obj({
+      name: str(40, { pattern: "^[a-z0-9][a-z0-9-]{1,39}$", description: "名稱用 <AI>-<電腦>，例如 grok-bot-office" }),
+      fingerprint: str(64, { pattern: "^[0-9a-f]{64}$" }),
+      scopes: { type: "array", items: { type: "string", enum: ["read", "write"] }, maxItems: 2 },
+      note: str(200),
+    }, ["name", "fingerprint"]),
+    run: async (a, c) => {
+      if (c.agent.role !== "owner") throw new HttpError(403, "只有老闆本人的通行碼（owner）能登記新的通行碼");
+      if (!/^[a-z0-9][a-z0-9-]{1,39}$/.test(String(a.name ?? ""))) throw new HttpError(400, "name 只能用小寫英數和 -，例如 grok-bot-office");
+      if (!/^[0-9a-f]{64}$/.test(String(a.fingerprint ?? ""))) throw new HttpError(400, "fingerprint 要是 npm run make-token 印出的 64 個字（指紋），不是通行碼本身");
+      const asked = Array.isArray(a.scopes) ? (a.scopes as unknown[]).map(String) : [];
+      if (asked.some((s) => s !== "read" && s !== "write")) throw new HttpError(400, "這裡只能給 read 或 write；admin 只給老闆本人的 Claude Code");
+      const scopes = asked.length ? (asked.includes("write") ? ["read", "write"] : ["read"]) : ["read", "write"];
+      const [dup] = await c.sql`select agent_name from knowledge.agent_tokens where token_sha256 = ${String(a.fingerprint)}`;
+      if (dup) throw new HttpError(409, `這個指紋已經登記過了（${dup.agent_name}）`);
+      const [t] = await c.sql`insert into knowledge.agent_tokens (agent_name, token_sha256, role, scopes, note)
+                              values (${String(a.name)}, ${String(a.fingerprint)}, 'agent', ${scopes}, ${a.note ? String(a.note) : `由 ${c.agent.agent_name} 登記`}) returning id`;
+      await c.sql`insert into knowledge.admin_audit (actor, action, target, detail)
+                  values (${`mcp:${c.agent.agent_name}`}, 'token.issue', ${String(a.name)}, ${c.sql.json({ scopes, role: "agent" })})`;
+      return { id: Number(t.id), agent_name: a.name, scopes, 下一步: "把通行碼貼到那個 AI 的 MCP 設定（驗證欄填 Bearer <通行碼>），開新對話測試。" };
+    },
+  },
+  {
     name: "archive_now", scope: "admin",
-    description: "立刻補做存檔：算還沒算的向量、把還沒備份的卡片寫到 Google 雲端硬碟。平常 archive-worker 每 10 分鐘會自己跑。",
+    description: "立刻補做存檔：算還沒算的向量；伺服器有 Google 金鑰（舊版做法）時，也把還沒備份的卡片寫到 Google 雲端硬碟。平常 archive-worker 每 10 分鐘會自己跑。",
     inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 500 } }),
     run: async (a, c) => await runArchive(c.sql, c.deps.archive, { limit: Number(a.limit ?? 100) }),
   },
@@ -472,7 +558,8 @@ const INSTRUCTIONS = [
   "1. 開工前先查：search_resources 或 semantic_search 找卡片，再用 get_graph 看相關的人、專案、工具。連不上要講出來，不要當作查過。",
   "2. 看懂再做：查到的卡要讀完（get_resource），弄懂之後才動手。",
   "3. 做完寫回並回報：用 register_resource 寫卡，並用 relations 或 link_resources 連到相關的實體卡（知識圖譜）；再用 log_task 回報（誰交辦、結果、沒做完的）。也要在對話裡跟交辦的人說，只寫回知識庫不算回報完成。",
-  "檔案用 upload_file 存到 Bunny。卡片會自動算向量、備份到 Google 雲端硬碟「中央知識庫」資料夾。",
+  "卡片會自動算向量。雲端硬碟備份：寫卡的回覆如果說「還沒備份」，就用 drive_backup_pending 拿內容，用你自己的 Google 雲端硬碟連接器存到「中央知識庫」資料夾，再呼叫 drive_backup_done；你沒有雲端硬碟連接器就跟交辦的人說，不要當作備份過。",
+  "檔案用 upload_file 存到 Bunny（有設定 Bunny 才能用；沒設定會直接說，這時把檔案放雲端硬碟，卡片的 source_url 寫檔案連結）。",
   "不要寫入金鑰、通行碼、密碼或個資（這類卡片標 restricted，只寫「在哪」，不寫值）。草稿和回覆只能新增，核准和發送只有老闆在小鎮上按。",
   "只寫確認過的事；推測的 status 設 unverified，過時的設 outdated，不要刪卡。跟專案有關就更新那張 project: 卡的進度（最近做了什麼、還剩什麼）。",
   "外部整合（工具名 代號__工具）是用授權那個帳號的身分在動作；會改東西的工具（發文、寄信、刪除、付款）預設關閉，就算看得到也要照核准流程，不要繞過草稿和審批。",
